@@ -8,7 +8,7 @@ from functools import lru_cache, partial
 from typing import Any
 
 from prompt_toolkit.application.current import get_app
-from prompt_toolkit.filters import Condition, has_arg, has_focus, is_searching
+from prompt_toolkit.filters import Condition, has_arg, has_focus, is_searching, to_filter
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, VSplit
 from prompt_toolkit.layout.containers import (
@@ -18,7 +18,7 @@ from prompt_toolkit.layout.containers import (
     Window,
     WindowAlign,
 )
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl, UIContent
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.margins import ConditionalMargin, NumberedMargin
 from prompt_toolkit.layout.menus import CompletionsMenu
@@ -52,6 +52,7 @@ import vith.window_arrangement as window_arrangement
 from .commands.lexer import create_command_lexer
 from .editor_buffer import UNTITLED_LABEL
 from .lexer import DocumentLexer
+from .thai.wrap import copy_body_word_wrap, get_word_wrap_line_height
 from .welcome_message import WELCOME_MESSAGE_HEIGHT, WELCOME_MESSAGE_TOKENS, WELCOME_MESSAGE_WIDTH
 
 __all__ = ('EditorLayout',)
@@ -61,10 +62,116 @@ def _noop() -> None:
     """Default no-op focus callback (docs/bugs/229.md)."""
 
 
+class _WordWrapUIContent(UIContent):
+    """
+    ``UIContent`` subclass whose ``get_height_for_line`` matches
+    ``_WordWrapWindow``'s Thai/Lao + English word-boundary soft-wrapping so
+    ``Window._scroll_when_linewrapping`` computes exact visual heights and
+    cursor rows.
+    """
+
+    def __init__(self, base: UIContent, linebreak_filter: Any) -> None:
+        super().__init__(
+            get_line=base.get_line,
+            line_count=base.line_count,
+            cursor_position=base.cursor_position,
+            menu_position=base.menu_position,
+            show_cursor=base.show_cursor,
+        )
+        self._linebreak = linebreak_filter
+
+    def get_height_for_line(
+        self,
+        lineno: int,
+        width: int,
+        get_line_prefix: Any,
+        slice_stop: int | None = None,
+    ) -> int:
+        if not self._linebreak() or width <= 0:
+            return super().get_height_for_line(lineno, width, get_line_prefix, slice_stop)
+        key = (get_app().render_counter, lineno, width, slice_stop, True)
+        cached = self._line_heights_cache.get(key)
+        if cached is not None:
+            return cached
+        computed = get_word_wrap_line_height(self, lineno, width, get_line_prefix, slice_stop)
+        if computed is None:
+            return super().get_height_for_line(lineno, width, get_line_prefix, slice_stop)
+        self._line_heights_cache[key] = computed
+        return computed
+
+
+class _WordWrapWindow(Window):
+    """
+    ``Window`` subclass that soft-wraps long lines at Thai/Lao + English word
+    boundaries when both ``wrap_lines`` and ``linebreak`` are active.
+    """
+
+    def __init__(self, *args: Any, linebreak: Any = False, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.linebreak = to_filter(linebreak)
+
+    def _copy_body(
+        self,
+        ui_content,
+        new_screen,
+        write_position,
+        move_x,
+        width,
+        vertical_scroll=0,
+        horizontal_scroll=0,
+        wrap_lines=False,
+        highlight_lines=False,
+        vertical_scroll_2=0,
+        always_hide_cursor=False,
+        has_focus=False,
+        align=WindowAlign.LEFT,
+        get_line_prefix=None,
+    ):
+        if (
+            wrap_lines
+            and self.linebreak()
+            and width > 0
+            and write_position.height > 0
+            and horizontal_scroll == 0
+            and align == WindowAlign.LEFT
+        ):
+            return copy_body_word_wrap(
+                self,
+                ui_content,
+                new_screen,
+                write_position,
+                move_x,
+                width,
+                vertical_scroll=vertical_scroll,
+                highlight_lines=highlight_lines,
+                vertical_scroll_2=vertical_scroll_2,
+                always_hide_cursor=always_hide_cursor,
+                has_focus=has_focus,
+                get_line_prefix=get_line_prefix,
+            )
+        return super()._copy_body(
+            ui_content,
+            new_screen,
+            write_position,
+            move_x,
+            width,
+            vertical_scroll=vertical_scroll,
+            horizontal_scroll=horizontal_scroll,
+            wrap_lines=wrap_lines,
+            highlight_lines=highlight_lines,
+            vertical_scroll_2=vertical_scroll_2,
+            always_hide_cursor=always_hide_cursor,
+            has_focus=has_focus,
+            align=align,
+            get_line_prefix=get_line_prefix,
+        )
+
+
 class _FocusSyncingBufferControl(BufferControl):
     """
     ``BufferControl`` that mirrors ``focus_on_click`` focus changes back into
-    ``WindowArrangement`` (docs/bugs/134.md).
+    ``WindowArrangement`` (docs/bugs/134.md) and wraps ``UIContent`` with
+    word-boundary height measurement when ``linebreak`` is enabled.
 
     prompt-toolkit's click handler only changes ``layout.current_control``;
     Ex commands resolve their target through ``active_editor_buffer``. Without
@@ -72,9 +179,14 @@ class _FocusSyncingBufferControl(BufferControl):
     sync and commands mutate the previously focused buffer.
     """
 
-    def __init__(self, on_focus, **kwargs):
+    def __init__(self, on_focus, linebreak=False, **kwargs):
         super().__init__(**kwargs)
         self._on_focus = on_focus
+        self._linebreak = to_filter(linebreak)
+
+    def create_content(self, width, height, preview_search=False):
+        content = super().create_content(width, height, preview_search=preview_search)
+        return _WordWrapUIContent(content, self._linebreak)
 
     def mouse_handler(self, mouse_event):
         app = get_app()
@@ -764,6 +876,12 @@ class EditorLayout:
                 return False
             return self.editor.wrap_lines
 
+        @Condition
+        def linebreak_enabled():
+            if getattr(editor_buffer, 'is_render_preview', False):
+                return False
+            return self.editor.linebreak
+
         def scroll_offset():
             return self.editor.scroll_offset
 
@@ -796,8 +914,8 @@ class EditorLayout:
             if arrangement_window is not None:
                 self.window_arrangement.set_active_window(arrangement_window)
 
-        window = Window(
-            self._create_buffer_control(editor_buffer, on_focus),
+        window = _WordWrapWindow(
+            self._create_buffer_control(editor_buffer, on_focus, linebreak=linebreak_enabled),
             allow_scroll_beyond_bottom=True,
             scroll_offsets=ScrollOffsets(
                 left=0,
@@ -806,6 +924,7 @@ class EditorLayout:
                 bottom=scroll_offset,
             ),
             wrap_lines=wrap_lines,
+            linebreak=linebreak_enabled,
             left_margins=[
                 ConditionalMargin(
                     margin=NumberedMargin(
@@ -835,7 +954,7 @@ class EditorLayout:
             ]
         ), window
 
-    def _create_buffer_control(self, editor_buffer, on_focus=None):
+    def _create_buffer_control(self, editor_buffer, on_focus=None, linebreak=False):
         """
         Create a new BufferControl for a given location.
         """
@@ -894,6 +1013,7 @@ class EditorLayout:
 
         return _FocusSyncingBufferControl(
             on_focus=on_focus if on_focus is not None else _noop,
+            linebreak=linebreak,
             lexer=DocumentLexer(editor_buffer),
             include_default_input_processors=False,
             input_processors=input_processors,

@@ -39,6 +39,7 @@ SET_TOGGLE_GROUPS = (
     ('jedi', 'enable_jedi', ('jedi',), ('nojedi',)),
     ('relativenumber', 'relative_number', ('relativenumber', 'rnu'), ('norelativenumber', 'nornu')),
     ('wrap', 'wrap_lines', ('wrap',), ('nowrap',)),
+    ('linebreak', 'linebreak', ('linebreak', 'lbr'), ('nolinebreak', 'nolbr')),
     ('breakindent', 'break_indent', ('breakindent', 'bri'), ('nobreakindent', 'nobri')),
     ('mouse', 'enable_mouse_support', ('mouse',), ('nomouse',)),
     ('cursorline', 'cursorline', ('cursorline', 'cul'), ('nocursorline', 'nocul')),

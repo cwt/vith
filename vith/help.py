@@ -62,7 +62,7 @@ Options (`:set` / `:setlocal` / `:setl`):
     :set nu rnu ts=4 et    Multiple options in one command
     Toggles: number (nu), relativenumber (rnu), hlsearch (hls), incsearch (is),
              ignorecase (ic), smartcase (scs), expandtab (et), autoindent (ai),
-             wrap, breakindent (bri), list, paste, ruler (ru), wildmenu (wmnu),
+             wrap, linebreak (lbr), breakindent (bri), list, paste, ruler (ru), wildmenu (wmnu),
              cursorline (cul), cursorcolumn (cuc), mouse, jedi, tildeop (top),
              readonly (ro), variation-selector-always-wide (vsaw)
     Values:  tabstop (ts), shiftwidth (sw), scrolloff (so), colorcolumn (cc),

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import classify, clusters, patches, words
+from . import classify, clusters, patches, words, wrap
 from .classify import (
     is_combining_char,
     is_lao,
@@ -63,6 +63,13 @@ from .words import (
     find_thai_cluster_end,
     find_thai_word_breaks,
 )
+from .wrap import (
+    compute_soft_wrap_breaks,
+    copy_body_word_wrap,
+    get_word_wrap_line_height,
+    install_rich_thai_wrap_patch,
+    segment_wrap_tokens,
+)
 
 __all__ = (
     # Submodules
@@ -70,6 +77,7 @@ __all__ = (
     "clusters",
     "patches",
     "words",
+    "wrap",
     # Character classification predicates & tables
     "is_thai",
     "is_lao",
@@ -106,6 +114,12 @@ __all__ = (
     "note_document_text",
     "reset_thai_text_gate",
     "reset_thai_text_gate_if_all_buffers_ascii",
+    # Word-boundary line wrapping (editor soft-wrap & Rich :render)
+    "compute_soft_wrap_breaks",
+    "copy_body_word_wrap",
+    "get_word_wrap_line_height",
+    "install_rich_thai_wrap_patch",
+    "segment_wrap_tokens",
 )
 
 # Compatibility lookup for internal/test helpers that lived on the flat

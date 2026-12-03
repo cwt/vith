@@ -33,7 +33,7 @@ from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples, to_formatted
 from prompt_toolkit.formatted_text.utils import split_lines
 
 from .lexer import sniff_filetype_from_text
-from .thai import note_document_text
+from .thai import install_rich_thai_wrap_patch, note_document_text
 
 __all__ = (
     'LiveRenderController',
@@ -346,6 +346,8 @@ def ansi_to_render_result(raw_ansi: str, format_name: str = 'ansi') -> RenderRes
 def _render_rich_object(renderable: Any, width: int, format_name: str) -> RenderResult:
     """Render any Rich renderable directly via `Console.render_lines()`."""
     from rich.console import Console
+
+    install_rich_thai_wrap_patch()
 
     safe_width = max(MIN_RENDER_WIDTH, int(width))
     console = Console(
