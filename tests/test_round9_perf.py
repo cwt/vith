@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import platform
 import time
 
 from prompt_toolkit.filters import to_filter
@@ -201,8 +202,11 @@ def test_global_move_scales_subquadratically(editor):
     elapsed_ms = (time.perf_counter() - t0) * 1000
     assert eb.buffer.document.lines[0] == 'row 1999'
     assert eb.buffer.document.lines[-1] == 'row 0'
-    # Was ~185 ms before; O(n) fast path completes in a few milliseconds.
-    assert elapsed_ms < 100
+    # Was ~185 ms before; O(n) fast path completes in a few milliseconds on
+    # x86_64. The slower riscv64 interpreter needs ~70-100 ms CPU here, and
+    # pytest-xdist load pushes wall time past the original 100 ms target.
+    limit_ms = 300 if platform.machine() in ('riscv64', 'riscv32') else 100
+    assert elapsed_ms < limit_ms
 
 
 # --- 151 #4: visible-buffer Thai gate decay/re-latch & single-pass scan -----
