@@ -20,27 +20,20 @@ Supported algorithms: ``zstd``, ``zlib``, ``zlib-fast``, ``zlib-best``,
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import sys
 from collections import deque
 from contextlib import contextmanager
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
-from quez import CompressedDeque, NullCompressor, ZlibCompressor
-from quez.compressors import Compressor
 
 from vith.thai.clusters import _cell_ordinal, _start_of_cell_ordinal
 
-try:
-    from quez import LzoCompressor as _LzoCompressor
-except ImportError:  # pragma: no cover - optional dependency
-    _LzoCompressor = None
-
-try:
-    from quez import ZstdCompressor as _ZstdCompressor
-except ImportError:  # pragma: no cover - Python < 3.14 without zstandard
-    _ZstdCompressor = None
+if TYPE_CHECKING:
+    from quez.compressors import Compressor
 
 __all__ = (
     'ColdTextBuffer',
@@ -55,6 +48,70 @@ DEFAULT_COLD_TEXT_COMPRESSION = 'zstd'
 DEFAULT_COLD_TEXT_COMPRESSION_LEVEL = 1
 
 
+def _module_available(name: str) -> bool:
+    """Cheap availability probe that does not import the module."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _zstd_available() -> bool:
+    # CPython 3.14+ ships `compression.zstd`; older versions use the
+    # `zstandard` dependency declared by pyproject.toml.
+    return sys.version_info >= (3, 14) or _module_available('zstandard')
+
+
+class _LazyCompressor:
+    """
+    Compressor proxy that imports `quez` on first actual use.
+
+    `quez` imports `importlib.metadata`, `pickle`, `compression.zstd`, ... at
+    import time, which costs ~350 ms on riscv64. Building a compressor is the
+    only startup use, so defer the whole import until an undo snapshot is
+    actually compressed.
+    """
+
+    def __init__(self, name: str, level: int) -> None:
+        self.name = name
+        self.level = level
+        self._compressor: Compressor | None = None
+
+    def _get(self) -> Compressor:
+        if self._compressor is None:
+            self._compressor = _build_compressor(self.name, self.level)
+        return self._compressor
+
+    def compress(self, data: bytes) -> bytes:
+        return self._get().compress(data)
+
+    def decompress(self, data: bytes) -> bytes:
+        return self._get().decompress(data)
+
+
+def _build_compressor(name: str, level: int) -> Compressor:
+    """Import and instantiate the quez compressor for a resolved name."""
+    from quez.compressors import NullCompressor, ZlibCompressor
+
+    match name:
+        case 'zstd':
+            from quez.compressors import ZstdCompressor
+
+            return ZstdCompressor(level=level)
+        case 'zlib':
+            return ZlibCompressor(level=level)
+        case 'zlib-fast':
+            return ZlibCompressor(level=1)
+        case 'zlib-best':
+            return ZlibCompressor(level=9)
+        case 'lzo':
+            from quez.compressors import LzoCompressor
+
+            return LzoCompressor(level=level)
+        case _:
+            return NullCompressor()
+
+
 def make_cold_text_compressor(
     name: str | None,
     level: int | None = None,
@@ -64,48 +121,49 @@ def make_cold_text_compressor(
 
     Returns ``(compressor, resolved_name, resolved_level)``. Unknown or
     unavailable algorithms fall back to zstd, then zlib-fast, so a bad
-    configuration can never prevent the editor from starting.
+    configuration can never prevent the editor from starting. The compressor
+    itself is a lazy proxy; `quez` is imported on first use.
     """
     normalized = (name or DEFAULT_COLD_TEXT_COMPRESSION).strip().lower()
     requested_level = DEFAULT_COLD_TEXT_COMPRESSION_LEVEL if level is None else level
 
     match normalized:
         case 'zstd' | 'zstandard':
-            if _ZstdCompressor is not None:
+            if _zstd_available():
                 zstd_level = max(1, min(22, requested_level))
-                return _ZstdCompressor(level=zstd_level), 'zstd', zstd_level
+                return _LazyCompressor('zstd', zstd_level), 'zstd', zstd_level
             logger.warning(
                 'zstd compression is unavailable; falling back to zlib-fast '
                 '(install zstandard on Python < 3.14)'
             )
-            return ZlibCompressor(level=1), 'zlib-fast', 1
+            return _LazyCompressor('zlib-fast', 1), 'zlib-fast', 1
 
         case 'zlib':
             zlib_level = max(0, min(9, requested_level))
-            return ZlibCompressor(level=zlib_level), 'zlib', zlib_level
+            return _LazyCompressor('zlib', zlib_level), 'zlib', zlib_level
 
         case 'zlib-fast' | 'zlib-1':
-            return ZlibCompressor(level=1), 'zlib-fast', 1
+            return _LazyCompressor('zlib-fast', 1), 'zlib-fast', 1
 
         case 'zlib-best' | 'zlib-9':
-            return ZlibCompressor(level=9), 'zlib-best', 9
+            return _LazyCompressor('zlib-best', 9), 'zlib-best', 9
 
         case 'lzo':
-            if _LzoCompressor is not None:
+            if _module_available('lzo'):
                 lzo_level = max(1, min(9, requested_level))
-                return _LzoCompressor(level=lzo_level), 'lzo', lzo_level
+                return _LazyCompressor('lzo', lzo_level), 'lzo', lzo_level
             logger.warning('python-lzo is unavailable; falling back to zlib-fast')
-            return ZlibCompressor(level=1), 'zlib-fast', 1
+            return _LazyCompressor('zlib-fast', 1), 'zlib-fast', 1
 
         case 'none' | 'null' | 'off':
-            return NullCompressor(), 'none', 0
+            return _LazyCompressor('none', 0), 'none', 0
 
         case _:
             logger.warning('Unknown cold-text compressor %r; using zstd', name)
-            if _ZstdCompressor is not None:
+            if _zstd_available():
                 zstd_level = max(1, min(22, requested_level))
-                return _ZstdCompressor(level=zstd_level), 'zstd', zstd_level
-            return ZlibCompressor(level=1), 'zlib-fast', 1
+                return _LazyCompressor('zstd', zstd_level), 'zstd', zstd_level
+            return _LazyCompressor('zlib-fast', 1), 'zlib-fast', 1
 
 
 class ColdTextStack:
@@ -119,8 +177,15 @@ class ColdTextStack:
 
     def __init__(self, compressor: Compressor) -> None:
         self._compressor = compressor
-        self._items: CompressedDeque = CompressedDeque(maxsize=None, compressor=compressor)
+        self._items: Any = None
         self._meta: deque[tuple[int, int]] = deque()
+
+    def _ensure_items(self) -> Any:
+        if self._items is None:
+            from quez import CompressedDeque
+
+            self._items = CompressedDeque(maxsize=None, compressor=self._compressor)
+        return self._items
 
     def __len__(self) -> int:
         return len(self._meta)
@@ -137,7 +202,7 @@ class ColdTextStack:
 
     def push(self, text: str, cursor_position: int, text_version: int) -> None:
         """Compress and push a snapshot."""
-        self._items.append((text, cursor_position, text_version))
+        self._ensure_items().append((text, cursor_position, text_version))
         self._meta.append((text_version, cursor_position))
 
     def pop(self) -> tuple[str, int, int]:
@@ -147,7 +212,7 @@ class ColdTextStack:
         `update_top_cursor` keeps in sync for cursor-only saves), so a
         cursor-only undo restores the recorded cursor (docs/bugs/071.md).
         """
-        item = cast(tuple[str, int, int], self._items.pop())
+        item = cast(tuple[str, int, int], self._ensure_items().pop())
         _, cursor_position = self._meta.pop()
         return (item[0], cursor_position, item[2])
 
@@ -160,12 +225,22 @@ class ColdTextStack:
 
     def clear(self) -> None:
         """Drop all snapshots."""
-        self._items = CompressedDeque(maxsize=None, compressor=self._compressor)
+        if self._items is not None:
+            from quez import CompressedDeque
+
+            self._items = CompressedDeque(maxsize=None, compressor=self._compressor)
         self._meta.clear()
 
     @property
     def stats(self) -> dict[str, Any]:
         """Quez compression statistics for this stack."""
+        if self._items is None:
+            return {
+                'count': 0,
+                'raw_size_bytes': 0,
+                'compressed_size_bytes': 0,
+                'compression_ratio_pct': None,
+            }
         return self._items.stats
 
 

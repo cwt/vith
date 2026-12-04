@@ -4,6 +4,10 @@ Tests for compressed cold-text undo/redo history (`vith/cold_text.py`).
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 from vith.cold_text import (
     ColdTextBuffer,
     ColdTextStack,
@@ -312,3 +316,34 @@ def test_vertical_cursor_caches_ordinal_and_invalidates_on_text_change(editor_bu
 
     buffer.text = "เปลี่ยน\nบรรทัด\n"
     assert buffer._vith_cell_column is None
+
+
+def test_quez_import_deferred_until_first_snapshot(tmp_path):
+    # 3: creating an Editor/EditorBuffer must not import quez (which pulls in
+    # importlib.metadata, pickle, compression.zstd, ...); the first undo
+    # snapshot may pay that one-time import instead.
+    code = f"""
+import sys
+from prompt_toolkit.input import DummyInput
+from prompt_toolkit.output import DummyOutput
+from vith.editor import Editor
+from vith.editor_buffer import EditorBuffer
+
+editor = Editor(config_directory={str(tmp_path)!r}, input=DummyInput(), output=DummyOutput())
+editor_buffer = EditorBuffer(editor, text='hello')
+print('after_create', 'quez' in sys.modules)
+editor_buffer.buffer.save_to_undo_stack()
+print('after_push', 'quez' in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, '-c', code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines() == [
+        'after_create False',
+        'after_push True',
+    ]
