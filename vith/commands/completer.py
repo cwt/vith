@@ -3,7 +3,6 @@ import re
 from functools import lru_cache
 
 from prompt_toolkit.completion import Completer, Completion, PathCompleter, WordCompleter
-from prompt_toolkit.contrib.completers.system import SystemCompleter
 from prompt_toolkit.contrib.regular_languages.completion import GrammarCompleter
 from prompt_toolkit.document import Document
 
@@ -170,6 +169,27 @@ class CommandCompleter(Completer):
         yield from self.inner.get_completions(document, complete_event)
 
 
+class _LazySystemCompleter(Completer):
+    """
+    Instantiate prompt_toolkit's `SystemCompleter` on first shell completion.
+
+    `SystemCompleter.__init__` compiles another regular-language grammar, and
+    the editor used to create four of them at startup for `:!cmd`, `:r !cmd`,
+    `:[range]!cmd` and `:w !cmd`. Shell completion is rare, so use one shared
+    lazy instance instead (riscv64 startup: ~60 ms).
+    """
+
+    def __init__(self) -> None:
+        self._completer: Completer | None = None
+
+    def get_completions(self, document, complete_event):
+        if self._completer is None:
+            from prompt_toolkit.contrib.completers.system import SystemCompleter
+
+            self._completer = SystemCompleter()
+        return self._completer.get_completions(document, complete_event)
+
+
 class _EnvPathCompleter(PathCompleter):
     """`PathCompleter` that also expands environment variables (`$VAR`, `%VAR%`)."""
 
@@ -187,6 +207,7 @@ def create_command_completer(editor):
     # rather than through the registry, so add them explicitly (docs/bugs/224.md).
     commands.extend(('s ', 'substitute '))
 
+    shell_completer = _LazySystemCompleter()
     inner = GrammarCompleter(
         COMMAND_GRAMMAR,
         {
@@ -195,10 +216,10 @@ def create_command_completer(editor):
             'write_append': _EnvPathCompleter(expanduser=True),
             'buffer_name': BufferNameCompleter(editor),
             'colorscheme': ColorSchemeCompleter(editor),
-            'shell_command': SystemCompleter(),
-            'read_shell': SystemCompleter(),
-            'filter_shell': SystemCompleter(),
-            'write_shell': SystemCompleter(),
+            'shell_command': shell_completer,
+            'read_shell': shell_completer,
+            'filter_shell': shell_completer,
+            'write_shell': shell_completer,
         },
     )
     return CommandCompleter(inner)

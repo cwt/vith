@@ -266,3 +266,42 @@ def test_document_completer_handles_expired_weakrefs(editor, editor_buffer):
 
     completer._editor_ref = expired_ref
     assert list(completer.get_completions(Document("abc", 3), CompleteEvent())) == []
+
+
+def test_system_completer_is_lazy_and_reused(monkeypatch):
+    # 5: shell completion is rare; do not compile four SystemCompleter
+    # grammars at Editor startup. One shared instance is created on demand.
+    from prompt_toolkit.contrib.completers import system as system_module
+
+    import vith.commands.completer as completer_module
+
+    created = []
+
+    class FakeSystemCompleter:
+        def __init__(self):
+            created.append(self)
+
+        def get_completions(self, document, complete_event):
+            return iter(())
+
+    monkeypatch.setattr(system_module, 'SystemCompleter', FakeSystemCompleter)
+    lazy = completer_module._LazySystemCompleter()
+    assert created == []
+
+    event = CompleteEvent()
+    assert list(lazy.get_completions(Document('x', 1), event)) == []
+    assert len(created) == 1
+    assert list(lazy.get_completions(Document('x', 1), event)) == []
+    assert len(created) == 1
+
+
+def test_create_command_completer_shares_one_shell_completer():
+    from vith.commands.completer import _LazySystemCompleter, create_command_completer
+
+    completer = create_command_completer(editor=None)
+    mapping = completer.inner.completers
+    shell = mapping['shell_command']
+    assert isinstance(shell, _LazySystemCompleter)
+    assert mapping['read_shell'] is shell
+    assert mapping['filter_shell'] is shell
+    assert mapping['write_shell'] is shell
