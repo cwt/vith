@@ -26,6 +26,7 @@ from prompt_toolkit.styles import DynamicStyle
 
 from .cold_text import format_cold_text_stats
 from .commands.completer import create_command_completer
+from .commands.grammar import COMMAND_GRAMMAR
 from .commands.handler import handle_command
 from .commands.options import snapshot_default_options
 from .commands.preview import CommandPreviewer
@@ -314,6 +315,7 @@ class Editor:
         self.key_bindings = create_key_bindings(self)
         self._builtin_key_binding_count = len(self.key_bindings.bindings)
         self._normal_command_depth = 0
+        self._background_grammar_started = False
 
         # Create layout and CommandLineInterface instance.
         self.editor_layout = EditorLayout(self, self.window_arrangement)
@@ -335,6 +337,13 @@ class Editor:
         self.application.key_processor.after_key_press += after_key_pressed
 
         def after_render(_app):
+            # The first frame is on screen now. Compile the Ex grammar off the
+            # critical startup path; the event loop is idle waiting for input,
+            # so this no longer delays the first paint (riscv64 startup work).
+            if not self._background_grammar_started:
+                self._background_grammar_started = True
+                COMMAND_GRAMMAR.start_background_compile()
+
             if self._live_render_controllers:
                 for ctrl in list(self._live_render_controllers):
                     ctrl.on_after_render()

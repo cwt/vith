@@ -1,3 +1,8 @@
+from __future__ import annotations
+
+import threading
+from typing import Any
+
 from prompt_toolkit.contrib.regular_languages.compiler import compile
 
 from .ranges import ADDR_GRAMMAR, RANGE_GRAMMAR
@@ -12,10 +17,80 @@ def _longest_first(name: str) -> tuple[int, str]:
     return (-len(name), name)
 
 
+class LazyCommandGrammar:
+    """
+    Thread-safe proxy that compiles the Ex grammar on first use.
+
+    `prompt_toolkit`'s regular-language compiler generates ~160 prefix and
+    trailing-input regexes in addition to the full grammar. On slower CPUs
+    (notably riscv64) that costs ~0.8 s, which used to block the first paint.
+    The full editor can start (and paint) without this grammar: the command
+    line is only needed after the user presses `:`. `Editor.run()` therefore
+    calls `start_background_compile()` once the first frame is on screen.
+
+    Any synchronous use (`match`, `match_prefix`, completion, highlighting)
+    still works: it waits for / performs the compile on demand.
+    """
+
+    def __init__(self, expression: str) -> None:
+        self._expression = expression
+        self._compiled: Any = None
+        self._compile_lock = threading.Lock()
+        self._background_thread: threading.Thread | None = None
+        self._background_started = False
+
+    def _get_compiled(self) -> Any:
+        compiled = self._compiled
+        if compiled is not None:
+            return compiled
+        with self._compile_lock:
+            if self._compiled is None:
+                self._compiled = compile(self._expression)
+            return self._compiled
+
+    def start_background_compile(self) -> threading.Thread | None:
+        """
+        Start compiling on a daemon thread. Idempotent; returns the thread.
+        """
+        with self._compile_lock:
+            if self._compiled is not None or self._background_started:
+                return self._background_thread
+            self._background_started = True
+
+        thread = threading.Thread(
+            target=self._compile_in_background,
+            name='vith-ex-grammar',
+            daemon=True,
+        )
+        self._background_thread = thread
+        thread.start()
+        return thread
+
+    def _compile_in_background(self) -> None:
+        try:
+            self._get_compiled()
+        except Exception:
+            # Leave `_compiled` unset; the next synchronous use retries and
+            # raises in the caller (where the error can be reported normally).
+            pass
+
+    def match(self, string: str) -> Any:
+        return self._get_compiled().match(string)
+
+    def match_prefix(self, string: str) -> Any:
+        return self._get_compiled().match_prefix(string)
+
+    def escape(self, varname: str, value: str) -> str:
+        return self._get_compiled().escape(varname, value)
+
+    def unescape(self, varname: str, value: str) -> str:
+        return self._get_compiled().unescape(varname, value)
+
+
 #: The compiled grammar for the Vim command line.
 # Substitute ranges support %, numeric, ., $, '<, '>, and optional +/- offsets;
 # any non-alphanumeric delimiter other than backslash or double quote is allowed.
-COMMAND_GRAMMAR = compile(
+COMMAND_GRAMMAR: Any = LazyCommandGrammar(
     r"""
     # Allow leading colons and whitespace. (They are ignored.)
     :*
