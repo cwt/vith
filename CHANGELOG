@@ -1,6 +1,39 @@
 CHANGELOG
 =========
 
+0.17.1: 2026-12-05
+-------------------
+
+riscv64 performance (no ``prompt_toolkit`` fork, monkey-patched from ``vith``):
+
+- ``wcwidth`` C extension: upstream publishes no ``manylinux_riscv64`` wheel,
+  so plain ``pip install`` falls back to the pure-Python ``py3-none-any``
+  wheel without ``_wcwidth_c`` (``HAS_C_EXTENSION=False``). Added a
+  ``README.md`` note with the one-shot source build
+  (``pip install --force-reinstall --no-binary wcwidth wcwidth``) and an
+  environment-scoped pin (``pip config set --site global.no-binary wcwidth``).
+  On Jupiter (Spacemit X60, Python 3.14) cache misses went ``86ms -> 8.8ms``
+  (~10x); installed into ``~/Env/vith``.
+- ``prompt_toolkit`` fast paths: new ``vith/perf_patches.py`` with
+  ``install_prompt_toolkit_perf_patches()``, wired in ``Editor.__init__``
+  (no fork, signature/source-gated, idempotent, fail-soft):
+  ``key_bindings._parse_key`` single-char skip of the ``Keys()`` exception,
+  ``_CharSizesCache.__missing__`` and ``Char.__init__`` printable-ASCII
+  shortcuts (no ``wcwidth()``/``get_cwidth()``), and
+  ``renderer._output_screen_diff.get_max_column_index`` reverse scan with an
+  exact upstream predicate (via source transform like the VS16 merge fix).
+  Jupiter Thai text ``91ms -> 76ms`` per frame (~17%), local ``2.0ms ->
+  1.3ms`` (~35%); ``Editor`` init ~15% faster after the one-time
+  trim-compile. The Thai renderer wrapper is rebuilt around the optimized
+  diff when Thai patches were installed first (order no longer matters), and
+  a partial install now returns ``False`` instead of silently succeeding.
+- Tests: new ``tests/test_perf_patches.py`` covers install/idempotence,
+  Thai-first re-wrapping, and parity with upstream for ``_parse_key``,
+  ``_CharSizesCache``, ``Char``, and ``_output_screen_diff`` (including a
+  default-color style transformation).
+- Verification: **658 passed / 2 skipped**, ruff clean, mypy clean (95
+  files).
+
 0.17.0: 2026-12-04
 -------------------
 

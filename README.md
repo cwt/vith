@@ -25,7 +25,7 @@ This fork runs on **Python 3.10+** (`prompt_toolkit` 3.0) and adds four major, m
 - **Ex command completeness & `:set` parity**: full Vim Ex command set across files (`:r`/`:read` incl. `:r !cmd`, `:sav`, `:up`, `:x`, `:wa`, `:xa`, `:so`, `:f`, `:enew`), buffers/windows/tabs (`:ls`, `:b #`, `:bf`/`:bl`, `:sb`, `:bd <target>`, `:clo`, `:on`, `:tabo`/`:tabm`/`:tabs`), generalized range editing (`:$`/`±N`, `:d`, `:y`, `:pu`, `:m`, `:t`/`:co`, `:j`, `:sort`, `:retab`, `:g`/`:v`, `:[range]!cmd`, `:[range]w` partial/append/pipe, `:[range]norm[!]`), `%`/`#` filename expansion with `:p`/`:h`/`:t`/`:r`/`:e`, in-editor read-only info splits (`:ver`, `:mes`, `:reg`, `:marks`, `:set`), and ergonomic `:set` syntax (`?`, `!`, `inv`, multi-arg, `smartcase`, `shiftwidth`, `readonly`, `autoindent`, `fileencoding`, `fileformat`). See [`docs/command_completeness_plan.md`](docs/command_completeness_plan.md).
 - **Live async `:render` split preview**: real-time non-blocking split preview (`:render`, `:render-split-v`, `:render-split-h`) powered by optional `vith[render]` (`rich` + `rich-rst`), with direct `Segment` → `StyleAndTextTuples` bridging, debounced executor rendering, stale-edit fallback, heading/landmark-anchored scroll sync, and pluggable `[render.commands]` CLI renderers. See [`docs/live_render.md`](docs/live_render.md).
 
-All changes are audited in [`docs/bugs/`](docs/bugs/) (229 machine-verified findings across 18 audit rounds and 4 addenda — 228 fixed, 1 withdrawn); quality is enforced with pytest (652 tests), mypy and ruff.
+All changes are audited in [`docs/bugs/`](docs/bugs/) (229 machine-verified findings across 18 audit rounds and 4 addenda — 228 fixed, 1 withdrawn); quality is enforced with pytest (660 tests), mypy and ruff.
 
 Issues, questions, wishes, comments, feedback, remarks? Please create a GitHub issue, I appreciate it.
 
@@ -49,6 +49,19 @@ For live async `:render` split preview (Markdown, reStructuredText, JSON, CSV/TS
 
 ```sh
 pip install "vith[render]"
+```
+
+Note for RISC-V (`riscv64`): upstream `wcwidth` publishes no `manylinux_riscv64` wheel, so plain `pip install` falls back to the pure-Python `py3-none-any` wheel without the optional `_wcwidth_c` C extension. `vith`/`prompt_toolkit` then runs an order of magnitude slower (on a Spacemit X60, `wcwidth` cache misses measured 86 ms vs 8.8 ms with the C extension). Force a one-shot source build (needs `gcc` + Python headers, already present if you built Python from source):
+
+```sh
+pip install --force-reinstall --no-binary wcwidth wcwidth
+python -c "import wcwidth; print(wcwidth.HAS_C_EXTENSION)"  # should print True
+```
+
+To keep the C extension across upgrades, pin it for the current environment:
+
+```sh
+pip config set --site global.no-binary wcwidth
 ```
 
 It is a good idea to add the following to your `~/.bashrc` if you really want to use it:
@@ -142,7 +155,7 @@ To run all tests, install the optional and development dependencies (pytest, pyt
 pip install -e ".[jedi,lzo,render,dev]"
 ```
 
-Run unit tests via the test runner script (executes all 652 tests in parallel and enforces ≥85% test coverage):
+Run unit tests via the test runner script (executes all 660 tests in parallel and enforces ≥85% test coverage):
 
 ```sh
 bash scripts/runtest.sh
@@ -156,8 +169,8 @@ python -m pytest tests
 
 Developer helper scripts are provided in `scripts/`:
 
-- `scripts/runtest.sh`: run the full test suite in parallel with coverage enforcement (652 tests)
-- `scripts/type-check.sh`: run `mypy .` (typing, 93 source files checked against the 3.10 floor)
+- `scripts/runtest.sh`: run the full test suite in parallel with coverage enforcement (660 tests)
+- `scripts/type-check.sh`: run `mypy .` (typing, 95 source files checked against the 3.10 floor)
 - `scripts/lint-check-and-fix.sh`: run `ruff check --fix .` (linting)
 - `scripts/code-format.sh`: run `ruff format` (formatting)
 

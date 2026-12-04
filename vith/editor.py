@@ -190,6 +190,10 @@ class Editor:
 
     def __init__(self, config_directory='~/.vith', input=None, output=None):
         set_process_name('vith')
+        # Perf first so renderer trim lands before Thai wrapper chains on top.
+        from .perf_patches import install_prompt_toolkit_perf_patches
+
+        install_prompt_toolkit_perf_patches()
         install_prompt_toolkit_thai_patches()
         self.input = input
         self.output = output
