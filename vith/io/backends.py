@@ -1,8 +1,5 @@
-import gzip
 import io
 import os
-import urllib.error
-import urllib.request
 
 from .base import EditorIO
 
@@ -111,6 +108,8 @@ class GZipFileIO(FileIO):
         return super().can_open_location(location) and expand_location(location).endswith('.gz')
 
     def read(self, location):
+        import gzip
+
         location = expand_location(location)
 
         with gzip.open(location, 'rb') as f:
@@ -121,6 +120,8 @@ class GZipFileIO(FileIO):
         """
         Write file to disk.
         """
+        import gzip
+
         location = expand_location(location)
 
         with gzip.open(location, 'wb') as f:
@@ -202,6 +203,11 @@ class HttpIO(EditorIO):
         return True
 
     def read(self, location):
+        # Deferred: `urllib.request` pulls in http.client, hashlib, email,
+        # ipaddress, ... (~50 ms on riscv64) and is only needed for URLs.
+        import urllib.error
+        import urllib.request
+
         # Bounded fetch so a slow host cannot hang the TUI; failures surface
         # as IOError and are reported by EditorBuffer._read (docs/bugs/202.md).
         request = urllib.request.Request(location, headers={'User-Agent': 'vith'})

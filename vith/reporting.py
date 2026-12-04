@@ -10,8 +10,6 @@ Usage::
     errors = report('location.py', Document('file content'))
 """
 
-import pyflakes.api
-
 __all__ = ('report', 'checks_python_file')
 
 
@@ -95,6 +93,10 @@ def report_pyflakes(document):
     """
     Run pyflakes on document and return list of ReporterError instances.
     """
+    # Deferred: importing pyflakes costs ~35 ms on riscv64 and is only
+    # needed once a Python buffer is actually checked.
+    import pyflakes.api
+
     # Run pyflakes on input.
     reporter = _FlakesReporter()
     pyflakes.api.check(document.text, '', reporter=reporter)

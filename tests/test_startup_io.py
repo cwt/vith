@@ -115,3 +115,33 @@ def test_vith_import_does_not_load_importlib_metadata_in_checkout():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False"
+
+
+def test_optional_io_and_reporting_imports_are_deferred(tmp_path):
+    # 4: urllib.request (~50 ms), gzip and pyflakes (~35 ms) are only needed
+    # for URLs, .gz files and Python report checks respectively.
+    code = f"""
+import sys
+from prompt_toolkit.input import DummyInput
+from prompt_toolkit.output import DummyOutput
+from vith.editor import Editor
+from vith.editor_buffer import EditorBuffer
+
+editor = Editor(config_directory={str(tmp_path)!r}, input=DummyInput(), output=DummyOutput())
+EditorBuffer(editor, text='x = 1\\n')
+for name in ('urllib.request', 'gzip', 'pyflakes.api'):
+    print(name, name in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, '-c', code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines() == [
+        'urllib.request False',
+        'gzip False',
+        'pyflakes.api False',
+    ]
