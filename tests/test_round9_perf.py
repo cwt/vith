@@ -197,14 +197,14 @@ def test_global_move_scales_subquadratically(editor):
     eb = editor.window_arrangement.active_editor_buffer
     eb.buffer.text = '\n'.join(f'row {i}' for i in range(2000))
 
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     handle_command(editor, ':g/^/m 0')
-    elapsed_ms = (time.perf_counter() - t0) * 1000
+    elapsed_ms = (time.process_time() - t0) * 1000
     assert eb.buffer.document.lines[0] == 'row 1999'
     assert eb.buffer.document.lines[-1] == 'row 0'
     # Was ~185 ms before; O(n) fast path completes in a few milliseconds on
-    # x86_64. The slower riscv64 interpreter needs ~70-100 ms CPU here, and
-    # pytest-xdist load pushes wall time past the original 100 ms target.
+    # x86_64. Using process CPU time avoids pytest-xdist scheduling jitter,
+    # while still scaling the budget for the slower riscv64 interpreter.
     limit_ms = 300 if platform.machine() in ('riscv64', 'riscv32') else 100
     assert elapsed_ms < limit_ms
 

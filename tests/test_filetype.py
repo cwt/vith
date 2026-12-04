@@ -222,3 +222,22 @@ def test_preview_filetype_save_and_restore(editor, tmp_path):
     previewer.preview(':set filetype=nosuchlang123')
     assert eb.filetype_override is None
     previewer.restore()
+
+
+def test_builtin_filename_filetype_and_lexer_lookup():
+    import pytest
+    from pygments.util import ClassNotFound
+
+    from vith.filetypes import filetype_for_filename, get_lexer_for_filename
+
+    assert filetype_for_filename('notes.txt') == 'text'
+    assert filetype_for_filename('app.py') == 'python'
+    assert filetype_for_filename('Makefile') == 'make'
+    # Multi-match tie-break (`*.h` matches C and Objective-C; C wins).
+    assert filetype_for_filename('foo.h') == 'c'
+    assert filetype_for_filename('unknown.nosuchxyz999') == ''
+
+    lexer = get_lexer_for_filename('foo.h', stripnl=False)
+    assert lexer.aliases[0].lower() == 'c'
+    with pytest.raises(ClassNotFound):
+        get_lexer_for_filename('unknown.nosuchxyz999')

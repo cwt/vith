@@ -57,9 +57,12 @@ def _module_available(name: str) -> bool:
 
 
 def _zstd_available() -> bool:
-    # CPython 3.14+ ships `compression.zstd`; older versions use the
-    # `zstandard` dependency declared by pyproject.toml.
-    return sys.version_info >= (3, 14) or _module_available('zstandard')
+    # CPython 3.14+ ships `compression.zstd` backed by the `_zstd` C
+    # extension (which may be absent in `--without-zstd` builds); older
+    # versions use the `zstandard` dependency declared by pyproject.toml.
+    return (sys.version_info >= (3, 14) and _module_available('_zstd')) or _module_available(
+        'zstandard'
+    )
 
 
 class _LazyCompressor:
@@ -95,8 +98,11 @@ def _build_compressor(name: str, level: int) -> Compressor:
 
     match name:
         case 'zstd':
-            from quez.compressors import ZstdCompressor
-
+            try:
+                from quez.compressors import ZstdCompressor
+            except ImportError:
+                logger.warning('zstd compression failed to load; falling back to zlib-fast')
+                return ZlibCompressor(level=1)
             return ZstdCompressor(level=level)
         case 'zlib':
             return ZlibCompressor(level=level)
@@ -105,8 +111,11 @@ def _build_compressor(name: str, level: int) -> Compressor:
         case 'zlib-best':
             return ZlibCompressor(level=9)
         case 'lzo':
-            from quez.compressors import LzoCompressor
-
+            try:
+                from quez.compressors import LzoCompressor
+            except ImportError:
+                logger.warning('python-lzo failed to load; falling back to zlib-fast')
+                return ZlibCompressor(level=1)
             return LzoCompressor(level=level)
         case _:
             return NullCompressor()
@@ -212,7 +221,9 @@ class ColdTextStack:
         `update_top_cursor` keeps in sync for cursor-only saves), so a
         cursor-only undo restores the recorded cursor (docs/bugs/071.md).
         """
-        item = cast(tuple[str, int, int], self._ensure_items().pop())
+        if not self._meta or self._items is None:
+            raise IndexError('pop from an empty ColdTextStack')
+        item = cast(tuple[str, int, int], self._items.pop())
         _, cursor_position = self._meta.pop()
         return (item[0], cursor_position, item[2])
 
@@ -225,10 +236,7 @@ class ColdTextStack:
 
     def clear(self) -> None:
         """Drop all snapshots."""
-        if self._items is not None:
-            from quez import CompressedDeque
-
-            self._items = CompressedDeque(maxsize=None, compressor=self._compressor)
+        self._items = None
         self._meta.clear()
 
     @property

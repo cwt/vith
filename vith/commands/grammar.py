@@ -36,6 +36,7 @@ class LazyCommandGrammar:
         self._expression = expression
         self._compiled: Any = None
         self._compile_lock = threading.Lock()
+        self._start_lock = threading.Lock()
         self._background_thread: threading.Thread | None = None
         self._background_started = False
 
@@ -52,17 +53,18 @@ class LazyCommandGrammar:
         """
         Start compiling on a daemon thread. Idempotent; returns the thread.
         """
-        with self._compile_lock:
+        if self._compiled is not None:
+            return self._background_thread
+        with self._start_lock:
             if self._compiled is not None or self._background_started:
                 return self._background_thread
             self._background_started = True
-
-        thread = threading.Thread(
-            target=self._compile_in_background,
-            name='vith-ex-grammar',
-            daemon=True,
-        )
-        self._background_thread = thread
+            thread = threading.Thread(
+                target=self._compile_in_background,
+                name='vith-ex-grammar',
+                daemon=True,
+            )
+            self._background_thread = thread
         thread.start()
         return thread
 

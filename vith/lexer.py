@@ -371,8 +371,9 @@ class DocumentLexer(Lexer):
 
         lexer_inst = None
         if location and not self._filename_lookup_missed:
-            from pygments.lexers import get_lexer_for_filename
             from pygments.util import ClassNotFound
+
+            from vith.filetypes import get_lexer_for_filename
 
             try:
                 lexer_inst = get_lexer_for_filename(

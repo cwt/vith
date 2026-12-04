@@ -176,12 +176,11 @@ class EditorBuffer:
             return self._detected_filetype
         if self.location:
             try:
-                from pygments.lexers import get_lexer_for_filename
+                from vith.filetypes import filetype_for_filename
 
-                lexer = get_lexer_for_filename(self.location)
-                aliases = getattr(lexer, 'aliases', None)
-                if aliases:
-                    self._detected_filetype = aliases[0].lower()
+                detected = filetype_for_filename(self.location)
+                if detected:
+                    self._detected_filetype = detected
                     return self._detected_filetype
             except Exception:
                 pass

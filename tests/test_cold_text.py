@@ -319,9 +319,9 @@ def test_vertical_cursor_caches_ordinal_and_invalidates_on_text_change(editor_bu
 
 
 def test_quez_import_deferred_until_first_snapshot(tmp_path):
-    # 3: creating an Editor/EditorBuffer must not import quez (which pulls in
+    # Creating an Editor/EditorBuffer must not import quez (which pulls in
     # importlib.metadata, pickle, compression.zstd, ...); the first undo
-    # snapshot may pay that one-time import instead.
+    # snapshot pays that one-time import instead.
     code = f"""
 import sys
 from prompt_toolkit.input import DummyInput
@@ -347,3 +347,54 @@ print('after_push', 'quez' in sys.modules)
         'after_create False',
         'after_push True',
     ]
+
+
+def test_cold_text_stack_clear_and_empty_pop_stay_lazy():
+    import pytest
+
+    stack = _make_stack()
+    assert stack._items is None
+    assert stack.stats == {
+        'count': 0,
+        'raw_size_bytes': 0,
+        'compressed_size_bytes': 0,
+        'compression_ratio_pct': None,
+    }
+    with pytest.raises(IndexError):
+        stack.pop()
+    assert stack._items is None
+
+    stack.push('hello', 0, 1)
+    assert stack._items is not None
+    stack.clear()
+    assert stack._items is None
+    assert len(stack) == 0
+    assert stack.stats['count'] == 0
+
+
+def test_build_compressor_falls_back_on_missing_optional_extension(monkeypatch):
+    import quez.compressors as quez_compressors
+
+    import vith.cold_text as cold_text
+
+    monkeypatch.delattr(quez_compressors, 'ZstdCompressor', raising=False)
+    monkeypatch.delattr(quez_compressors, 'LzoCompressor', raising=False)
+
+    zstd_fallback = cold_text._build_compressor('zstd', 3)
+    assert isinstance(zstd_fallback, quez_compressors.ZlibCompressor)
+    assert zstd_fallback.level == 1
+
+    lzo_fallback = cold_text._build_compressor('lzo', 1)
+    assert isinstance(lzo_fallback, quez_compressors.ZlibCompressor)
+    assert lzo_fallback.level == 1
+
+
+def test_zstd_available_checks_c_extension_on_py314(monkeypatch):
+    import vith.cold_text as cold_text
+
+    def none_available(_name: str) -> bool:
+        return False
+
+    monkeypatch.setattr(cold_text.sys, 'version_info', (3, 14, 0))
+    monkeypatch.setattr(cold_text, '_module_available', none_available)
+    assert cold_text._zstd_available() is False

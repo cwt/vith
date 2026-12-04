@@ -269,7 +269,7 @@ def test_document_completer_handles_expired_weakrefs(editor, editor_buffer):
 
 
 def test_system_completer_is_lazy_and_reused(monkeypatch):
-    # 5: shell completion is rare; do not compile four SystemCompleter
+    # Shell completion is rare; do not compile four SystemCompleter
     # grammars at Editor startup. One shared instance is created on demand.
     from prompt_toolkit.contrib.completers import system as system_module
 

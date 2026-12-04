@@ -53,7 +53,8 @@ from .commands.lexer import create_command_lexer
 from .editor_buffer import UNTITLED_LABEL
 from .lexer import DocumentLexer
 from .thai.wrap import copy_body_word_wrap, get_word_wrap_line_height
-from .welcome_message import WELCOME_MESSAGE_HEIGHT, WELCOME_MESSAGE_TOKENS, WELCOME_MESSAGE_WIDTH
+from .welcome_message import WELCOME_MESSAGE_HEIGHT, WELCOME_MESSAGE_WIDTH
+from .welcome_message import get_welcome_message_tokens as _get_welcome_message_tokens
 
 __all__ = ('EditorLayout',)
 
@@ -215,8 +216,8 @@ def _try_char(character, backup, encoding=None):
 
 
 def get_welcome_message_tokens():
-    "Static formatted text tokens shown in the welcome window."
-    return WELCOME_MESSAGE_TOKENS
+    "Formatted text tokens shown in the welcome window (built lazily)."
+    return _get_welcome_message_tokens()
 
 
 class TabsControl(FormattedTextControl):

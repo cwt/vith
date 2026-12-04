@@ -103,9 +103,14 @@ def test_gzip_file_io_inherits_exists(tmp_path):
 
 
 def test_vith_import_does_not_load_importlib_metadata_in_checkout():
-    # 2: the version comes from pyproject.toml in a checkout; importing
+    # In a checkout, the version comes from pyproject.toml; importing
     # `importlib.metadata` (email/zipfile/pathlib) would add ~220 ms on riscv64.
-    code = "import sys, vith; assert vith.__version__; print('importlib.metadata' in sys.modules)"
+    code = (
+        "import sys, vith; "
+        "assert vith.__version__; "
+        "assert '_pyproject_file' not in vith.__dict__; "
+        "print('importlib.metadata' in sys.modules)"
+    )
     result = subprocess.run(
         [sys.executable, "-c", code],
         cwd=str(Path(__file__).resolve().parents[1]),
@@ -118,18 +123,35 @@ def test_vith_import_does_not_load_importlib_metadata_in_checkout():
 
 
 def test_optional_io_and_reporting_imports_are_deferred(tmp_path):
-    # 4: urllib.request (~50 ms), gzip and pyflakes (~35 ms) are only needed
-    # for URLs, .gz files and Python report checks respectively.
+    # Opening a local plain-text file must keep optional modules and heavy
+    # startup chains off `sys.modules`, and leave Ex grammar uncompiled until
+    # first paint / first Ex use.
+    sample = tmp_path / 'hello.txt'
+    sample.write_text('x = 1\n', encoding='utf-8')
     code = f"""
 import sys
+from prompt_toolkit.document import Document
 from prompt_toolkit.input import DummyInput
 from prompt_toolkit.output import DummyOutput
+from vith.commands.grammar import COMMAND_GRAMMAR
 from vith.editor import Editor
-from vith.editor_buffer import EditorBuffer
+from vith.lexer import DocumentLexer
 
 editor = Editor(config_directory={str(tmp_path)!r}, input=DummyInput(), output=DummyOutput())
-EditorBuffer(editor, text='x = 1\\n')
-for name in ('urllib.request', 'gzip', 'pyflakes.api'):
+editor.load_initial_files([{str(sample)!r}])
+editor.sync_with_prompt_toolkit()
+eb = editor.window_arrangement.active_editor_buffer
+assert eb.filetype == 'text'
+DocumentLexer(eb).lex_document(Document(eb.buffer.text, 0))(0)
+print('grammar_compiled', COMMAND_GRAMMAR._compiled is not None)
+for name in (
+    'importlib.metadata',
+    'quez',
+    'urllib.request',
+    'gzip',
+    'pyflakes.api',
+    'prompt_toolkit.contrib.completers.system',
+):
     print(name, name in sys.modules)
 """
     result = subprocess.run(
@@ -141,7 +163,20 @@ for name in ('urllib.request', 'gzip', 'pyflakes.api'):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines() == [
+        'grammar_compiled False',
+        'importlib.metadata False',
+        'quez False',
         'urllib.request False',
         'gzip False',
         'pyflakes.api False',
+        'prompt_toolkit.contrib.completers.system False',
     ]
+
+
+def test_welcome_message_height_matches_lazy_tokens():
+    import vith.welcome_message as welcome_message
+
+    tokens = welcome_message.get_welcome_message_tokens()
+    expected_height = ''.join(text for _style, text in tokens).count('\n') + 1
+    assert welcome_message.WELCOME_MESSAGE_HEIGHT == expected_height
+    assert welcome_message.WELCOME_MESSAGE_TOKENS == tokens
