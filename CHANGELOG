@@ -1,6 +1,55 @@
 CHANGELOG
 =========
 
+0.17.0: 2026-12-04
+-------------------
+
+Thai/Lao + English word-boundary wrapping (for editor splits and ``:render``)
+and cold-startup latency optimizations:
+
+- Word-boundary wrapping: added a shared Thai/Lao + English word-boundary
+  wrapping engine (``vith/thai/wrap.py``) reusing the two-tier Thai/Lao word
+  breaker (``libthai`` + TCC-lite syllable fallback) and English whitespace
+  boundaries. Editor windows (``_WordWrapWindow`` / ``_WordWrapUIContent``)
+  soft-wrap cleanly when ``:set wrap`` and ``:set linebreak`` (``lbr``) are
+  active, keeping line heights, scrolling, ``breakindent``, right-margin
+  combining marks, and mouse lookups aligned. ``:set linebreak`` (``lbr``) is
+  enabled by default and exposed across ``:set``, ``CommandPreviewer``,
+  completion, ``:help``, and ``config.toml``.
+- Live ``:render`` wrapping: lazily hooks Rich's ``divide_line`` and
+  ``Text.__rich_measure__`` in ``vith/render.py`` so ``:render`` Markdown,
+  reStructuredText, tables, JSON, and Syntax wrap Thai/Lao text cleanly with
+  zero cold-start Rich import overhead.
+- Thai / platform support: added ``/usr/local/lib`` and ``riscv64`` multiarch
+  ``libthai`` library search paths (``vith/thai/words.py``).
+- Startup latency:
+  - Ex ``COMMAND_GRAMMAR`` is wrapped in a thread-safe ``LazyCommandGrammar``
+    proxy (separate start/compile locks) and compiled on a background daemon
+    thread from the first ``after_render`` callback so regex compilation no
+    longer blocks the first paint.
+  - Deferred ``importlib.metadata`` across both source checkouts and installed
+    wheels: ``vith.__version__`` resolves lazily via ``__getattr__`` (using
+    ``os.path.realpath`` in checkouts), welcome-message tokens are constructed
+    lazily so ``prompt_toolkit.__version__`` is not evaluated when opening
+    files, and ``vith/filetypes.py`` matches built-in Pygments ``LEXERS``
+    filename patterns before falling back to plugin entry-point discovery.
+  - Deferred ``quez`` imports and ``CompressedDeque`` allocation until the
+    first undo snapshot (``vith/cold_text.py``), with ``_zstd`` C-extension
+    probing on Python 3.14+, ``ImportError`` fallback to ``zlib-fast``, empty
+    ``pop()`` guard, and allocation-free ``clear()``.
+  - Deferred optional ``urllib.request``/``urllib.error``, ``gzip``, and
+    ``pyflakes.api`` imports (``vith/io/backends.py``, ``vith/reporting.py``),
+    and replaced four eager ``SystemCompleter`` instances with one shared
+    ``_LazySystemCompleter`` (``vith/commands/completer.py``).
+- Maintenance & tests: made ``scripts/code-format.sh`` portable across Linux
+  and macOS; added a Vim reStructuredText modeline to ``CHANGELOG`` and
+  refreshed the ``README.md`` Limitations section; switched the round9
+  ``:g/^/m 0`` timing guard to ``time.process_time()`` with a ``riscv64``
+  budget; added wrapping and startup-deferral test suites
+  (``tests/test_thai_wrap.py``, ``tests/test_startup_grammar.py``).
+- Verification: **650 passed / 2 skipped**, mypy clean (93 files), ruff clean,
+  90% coverage.
+
 0.16.6: 2026-11-24
 -------------------
 

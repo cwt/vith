@@ -10,7 +10,7 @@ import re
 # In a development checkout (e.g. repo root), read directly from pyproject.toml
 # so editing the version requires touching only pyproject.toml. The fallback
 # is a single constant (docs/bugs/075.md); pyproject.toml remains primary.
-_FALLBACK_VERSION = "0.16.6"
+_FALLBACK_VERSION = "0.17.0"
 __version__: str
 
 
