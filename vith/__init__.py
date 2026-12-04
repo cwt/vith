@@ -4,21 +4,28 @@ vith: A pure-Python Vi clone with Thai & Lao script support.
 
 from __future__ import annotations
 
+import os
 import re
-from importlib.metadata import PackageNotFoundError, version
-from pathlib import Path
 
 # In a development checkout (e.g. repo root), read directly from pyproject.toml
 # so editing the version requires touching only pyproject.toml. The fallback
 # is a single constant (docs/bugs/075.md); pyproject.toml remains primary.
 _FALLBACK_VERSION = "0.16.6"
-_pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
-if _pyproject.is_file():
-    _m = re.search(
-        r'(?m)^version\s*=\s*["\']([^"\']+)["\']', _pyproject.read_text(encoding="utf-8")
-    )
+_pyproject = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pyproject.toml"
+)
+if os.path.isfile(_pyproject):
+    with open(_pyproject, encoding="utf-8") as _pyproject_file:
+        _m = re.search(
+            r'(?m)^version\s*=\s*["\']([^"\']+)["\']',
+            _pyproject_file.read(),
+        )
     __version__ = _m.group(1) if _m else _FALLBACK_VERSION
 else:
+    # Import `importlib.metadata` only for installed wheels. It pulls in
+    # `email`, `zipfile`, etc., which is noticeable on slower CPUs (riscv64).
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
         __version__ = version("vith")
     except PackageNotFoundError:

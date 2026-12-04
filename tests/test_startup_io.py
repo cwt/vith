@@ -6,6 +6,7 @@ indistinguishability.
 
 import subprocess
 import sys
+from pathlib import Path
 
 from prompt_toolkit.input import DummyInput
 from prompt_toolkit.output import DummyOutput
@@ -99,3 +100,18 @@ def test_gzip_file_io_inherits_exists(tmp_path):
     assert gz.exists(str(f)) is False
     f.touch()
     assert gz.exists(str(f)) is True
+
+
+def test_vith_import_does_not_load_importlib_metadata_in_checkout():
+    # 2: the version comes from pyproject.toml in a checkout; importing
+    # `importlib.metadata` (email/zipfile/pathlib) would add ~220 ms on riscv64.
+    code = "import sys, vith; assert vith.__version__; print('importlib.metadata' in sys.modules)"
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False"
