@@ -40,10 +40,10 @@ This document details the architecture, algorithms, invariants, latency optimiza
 
 | Goal | Mechanism | Verification |
 | :--- | :--- | :--- |
-| **Zero startup overhead** | Optional `vith[render]` extra (`rich>=13.0.0`, `rich-rst>=1.3.0`)[^src-pyproject]; all third-party imports deferred to render execution; availability probed side-effect-free via `importlib.util.find_spec`[^src-render]. | Cold `Editor()` init loads **0** modules from `rich`, `rich_rst`, `markdown_it`, or `docutils` (`6.26 ms`). |
+| **Zero startup overhead** | Optional `vith[render]` extra (`rich>=13.0.0`, `rich-rst>=1.3.0`, `termaid>=0.15.0`)[^src-pyproject]; all third-party imports deferred to render execution; availability probed side-effect-free via `importlib.util.find_spec`[^src-render]. | Cold `Editor()` init loads **0** modules from `rich`, `rich_rst`, `markdown_it`, `docutils`, or `termaid` (`6.26 ms`). |
 | **Zero editing lag** | Debounced single-flight execution in `asyncio`'s default thread-pool executor; main-thread hooks preserve `Document._cache` laziness and run in $O(1)$ amortized time[^src-render]. | `200 × insert_text('a')` on 5,000-line Markdown: `+0.006 ms/key` vs non-render (`_cache.line_indexes is None`). |
-| **Zero hand-rolled markup parsers** | Delegates Markdown (`markdown-it-py` via `rich.markdown`), reStructuredText (`docutils` via `rich_rst`), JSON (`rich.json`), tables (`rich.table`), and code (`rich.syntax`) to mature upstream engines[^src-render]. | No custom HTML/Markdown/RST AST parser to maintain; HTML/LaTeX/custom formats plug in via `[render.commands]`. |
-| **Resilience to mid-edit syntax** | Markdown & CSV render incrementally even with unclosed markers; strict formats (JSON, incomplete RST directives) raise `ParseIncompleteError` and retain the last valid preview marked `stale`[^src-render]. | Preview never blanks out or flashes raw tracebacks while typing. |
+| **Zero hand-rolled markup parsers** | Delegates Markdown (`markdown-it-py` via `rich.markdown`), reStructuredText (`docutils` via `rich_rst`), JSON (`rich.json`), tables (`rich.table`), Mermaid diagrams (`termaid`), and code (`rich.syntax`) to mature upstream engines[^src-render]. | No custom HTML/Markdown/RST AST parser to maintain; HTML/LaTeX/custom formats plug in via `[render.commands]`. |
+| **Resilience to mid-edit syntax** | Markdown & CSV render incrementally even with unclosed markers; strict formats (JSON, incomplete RST directives) and unknown/empty Mermaid diagrams in standalone `.mmd` buffers raise `ParseIncompleteError` and retain the last valid preview marked `stale`; embedded Markdown fences show an inline diagnostic instead[^src-render]. | Preview never blanks out or flashes raw tracebacks while typing. |
 | **Full Vi ergonomics & Thai/Lao parity** | Preview lives in a standard read-only scratch `EditorBuffer` whose `plain_text` aligns 1:1 with pre-rendered `StyleAndTextTuples` and feeds `note_document_text()`[^src-render][^src-lexer]. | `/` search, `v`/`y` yank, Thai/Lao cell-cluster motions, and SARA AM differential rendering work natively. |
 
 ### 1.1 Why HTML Is Delegated to `[render.commands]`
@@ -153,30 +153,34 @@ Lifecycle detachment avoids circular reference leaks:
 
 `detect_render_format(location, filetype, text, custom_commands)`[^src-render] resolves the effective format in strict deterministic order:
 
-1. **Explicit filetype (`:set filetype=...` or detected `eb.filetype`)**: checks `custom_commands` first, then `_FT_TO_FORMAT` (`markdown`/`md`, `rst`/`restructuredtext`, `json`, `csv`, `tsv`, `ansi`).
-2. **Filename extension (`location`)**: checks `custom_commands` first, then `_EXT_TO_FORMAT` (`md`/`markdown`/`mdown`/`mkd`, `rst`/`rest`, `json`, `csv`, `tsv`, `ansi`).
+1. **Explicit filetype (`:set filetype=...` or detected `eb.filetype`)**: checks `custom_commands` first, then `_FT_TO_FORMAT` (`markdown`/`md`, `rst`/`restructuredtext`, `json`, `csv`, `tsv`, `ansi`, `mermaid`/`mmd`).
+2. **Filename extension (`location`)**: checks `custom_commands` first, then `_EXT_TO_FORMAT` (`md`/`markdown`/`mdown`/`mkd`, `rst`/`rest`, `json`, `csv`, `tsv`, `ansi`, `mmd`/`mermaid`).
 3. **Content heuristics (first 4,096 chars only)**:
    * Raw ANSI SGR escape sequences (`\x1b\[[0-9;]*m`) → `'ansi'`.
    * `sniff_filetype_from_text(sample)` (shared with [`vith/lexer.py`](../vith/lexer.py)) → checked against `custom_commands` and `_FT_TO_FORMAT`.
    * reStructuredText directives (`^\.\.\s+[A-Za-z][\w-]*::`) → `'rst'`.
    * Markdown ATX headings or fenced code blocks (`^(?:#{1,6}\s+\S|```|~~~)`) → `'markdown'`.
+   * Distinctive Mermaid headers on the first meaningful line (skipping blanks, `%%` comments, whole `%%{...}%%` directives — including multi-line ones — and `---` frontmatter) → `'mermaid'` (e.g. `graph TD`, `flowchart LR`, `sequenceDiagram`, `classDiagram`, `stateDiagram-v2`, `gitGraph`, `quadrantChart`, `treeView-beta`; ambiguous prose like `pie charts…` stays Markdown and needs explicit `.mmd` / `:set ft=mermaid`).
 4. **Fallback**: known code/config filetype (`ft` or `sniffed`) → `'syntax'` (`rich.syntax.Syntax`); unnamed/untitled prose → `'markdown'`.
+
+`mermaid` and `mmd` have no Pygments lexer but are accepted as render-only filetypes, so `:set ft=mermaid` works for ambiguous diagram types (`pie`, `mindmap`, `gantt`, `journey`, `timeline`, `kanban`, `architecture`). They are also offered by `:set filetype=<Tab>` completion.
 
 ### 4.2 Supported Rendering Backends
 
 | Format | Backend | Optional Dependency | Safety & Boundedness Controls |
 | :--- | :--- | :--- | :--- |
-| `markdown` | `rich.markdown.Markdown(text, code_theme=code_theme, hyperlinks=False)` | `rich` | `hyperlinks=False` prevents OSC-8 escape noise in `prompt_toolkit`; fenced code blocks highlighted via Pygments (`monokai` theme). |
+| `markdown` | `rich.markdown.Markdown(text, code_theme=code_theme, hyperlinks=False)` via a custom `fence` element for `termaid` diagrams | `rich` (`termaid` for diagrams) | `hyperlinks=False` prevents OSC-8 escape noise in `prompt_toolkit`; fenced code blocks highlighted via Pygments (`monokai` theme). Embedded `mermaid` fences are replaced in a single `markdown-it` pass, so reference links, ordered-list numbering, block quotes, fence nesting/length, and CRLF behave exactly as normal Markdown; an undrawable block shows an inline red-italic diagnostic instead of staling the document. |
 | `rst` | `rich_rst.RestructuredText(text, code_theme=code_theme, show_errors=False, guess_lexer=False, allow_file_access=False)` | `rich`, `rich-rst` | `allow_file_access=False` blocks `.. include::` filesystem reads; `show_errors=False` suppresses docutils stderr dumps; exceptions wrap into `ParseIncompleteError`. |
 | `json` | `json.loads(text)` pre-check + `rich.json.JSON(text)` | `rich` | Malformed mid-edit JSON raises `ParseIncompleteError` so the previous valid tree remains visible (`json • stale`). |
 | `csv` / `tsv` | `csv.reader` → `rich.table.Table(box=box.ROUNDED)` | `rich` | Capped at `_CSV_MAX_ROWS = 5000` with a dim italic truncation note to bound memory & render latency on huge spreadsheets. |
+| `mermaid` | `termaid.render_rich(..., partial=True)` fitted via `fit_to_width` → `_render_rich_object`, plain `termaid.render()` fallback when `rich` is absent | `termaid` (color optional via `rich`) | Width-fitted to the preview pane (`gap`/`padding` shrink, then label wrap); `partial=True` renders mid-edit brackets/edges progressively; in standalone `.mmd` buffers unknown types and empty drawings raise `ParseIncompleteError` (`mermaid • stale`), while embedded Markdown fences show an inline diagnostic. `code_theme` doubles as the termaid theme (`monokai` default shares Pygments monokai's `#272822` fill); diagram lines pad to the full pane width with the theme's canvas fill, exactly like fenced code blocks — no ragged edge. |
 | `ansi` | `prompt_toolkit.formatted_text.ANSI` + `_coalesce_line_fragments` | None (built-in) | Works even without `vith[render]` installed. |
 | `syntax` | `rich.syntax.Syntax(text, lexer_name, theme=code_theme, word_wrap=True)` | `rich` | Fallback for arbitrary code/config buffers (`:render` on `.py`, `.toml`, `.yaml`, etc.). |
 | `[render.commands]` | `subprocess.run(command, shell=True, input=text, env={..., COLUMNS: width}, timeout=5.0)` | None (external CLI) | `_EXTERNAL_CMD_TIMEOUT = 5.0` seconds; stdout parsed via `ansi_to_render_result`; timeout/non-zero empty output raises `ParseIncompleteError`. |
 
 ### 4.3 Missing Dependency Behavior
 
-Before opening any split, `open_or_update_live_render()` calls `_required_package_for_format(fmt, custom_commands)`. If `rich` or `rich-rst` is not installed (`importlib.util.find_spec(...) is None`), `vith` displays an actionable status message (`Optional package '<pkg>' is required for :render (<fmt>). Install with: pip install 'vith[render]'`) and leaves the window layout untouched[^src-render].
+Before opening any split, `open_or_update_live_render()` calls `_required_package_for_format(fmt, custom_commands)`. If `rich`, `rich-rst`, or `termaid` is not installed (`importlib.util.find_spec(...) is None`), `vith` displays an actionable status message (`Optional package '<pkg>' is required for :render (<fmt>). Install with: pip install 'vith[render]'`) and leaves the window layout untouched[^src-render]. Mermaid needs only `termaid` (pure Python); `rich` merely unlocks colored diagrams with a plain-text fallback.
 
 ---
 

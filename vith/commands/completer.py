@@ -8,6 +8,7 @@ from prompt_toolkit.document import Document
 
 from vith.io.backends import expand_env_vars
 
+from ..filetypes import RENDER_ONLY_FILETYPES
 from .grammar import COMMAND_GRAMMAR
 from .options import SET_EXTRA_TOGGLE_ON_NAMES, SET_TOGGLE_GROUPS
 from .registry import SET_COMMANDS, get_commands
@@ -41,8 +42,9 @@ def _set_option_candidates(prefix: str) -> list[str]:
 @lru_cache(maxsize=1)
 def _filetype_catalog() -> tuple[tuple[str, ...], dict[str, str]]:
     """
-    Single-pass cached Pygments lexer catalog `(sorted_aliases, display_names)`
-    avoiding duplicate `get_all_lexers()` scans (docs/bugs/166.md).
+    Single-pass cached filetype catalog `(sorted_aliases, display_names)`
+    (Pygments aliases plus render-only Mermaid aliases), avoiding duplicate
+    `get_all_lexers()` scans (docs/bugs/166.md).
     """
     from pygments.lexers import get_all_lexers
 
@@ -50,12 +52,15 @@ def _filetype_catalog() -> tuple[tuple[str, ...], dict[str, str]]:
     for name, alias_list, _, _ in get_all_lexers():
         for alias in alias_list:
             mapping.setdefault(alias, name)
+    for alias in RENDER_ONLY_FILETYPES:
+        mapping.setdefault(alias, 'Mermaid')
     return tuple(sorted(mapping)), mapping
 
 
 class FiletypeCompleter(Completer):
     """
-    Complete Pygments lexer aliases for `:set filetype=`.
+    Complete filetype aliases (Pygments plus render-only Mermaid) for
+    `:set filetype=`.
 
     Empty prefix yields all aliases; otherwise only `startswith` matches
     via O(log A + K) binary search (mirroring `ColorSchemeCompleter`).

@@ -155,6 +155,11 @@ def get_lexer_for_filename(location: str, **options: Any) -> Any:
     return pygments_get_lexer(location, **options)
 
 
+#: Filetypes handled by optional render backends but absent from Pygments
+#: (so they must still be accepted by `:set filetype=...`).
+RENDER_ONLY_FILETYPES: frozenset[str] = frozenset({'mermaid', 'mmd'})
+
+
 @lru_cache(maxsize=512)
 def canonical_filetype(name: str) -> str:
     """Resolve a filetype name or alias to its primary canonical alias."""
@@ -168,11 +173,13 @@ def canonical_filetype(name: str) -> str:
 
 
 def is_known_filetype(name: str) -> bool:
-    """Whether `name` is a known Pygments lexer alias."""
-    return name.strip().lower() in _pygments_alias_map()
+    """Whether `name` is a known Pygments lexer alias or render-only filetype."""
+    lowered = name.strip().lower()
+    return lowered in _pygments_alias_map() or lowered in RENDER_ONLY_FILETYPES
 
 
 __all__ = (
+    'RENDER_ONLY_FILETYPES',
     'canonical_filetype',
     'filetype_for_filename',
     'get_lexer_for_filename',

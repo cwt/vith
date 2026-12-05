@@ -72,6 +72,212 @@ def test_detect_render_format_precedence() -> None:
     assert detect_render_format(None, None, '.. note:: hi\n') == 'rst'
     assert detect_render_format('page.html', None, '<p>hi</p>', {'html': 'cat'}) == 'html'
     assert detect_render_format('script.py', 'python', 'x = 1') == 'syntax'
+    assert detect_render_format('diag.mmd', None, 'hello') == 'mermaid'
+    assert detect_render_format('diag.mermaid', None, 'hello') == 'mermaid'
+    assert detect_render_format(None, 'mermaid', 'hello') == 'mermaid'
+    assert detect_render_format(None, 'mmd', 'hello') == 'mermaid'
+    assert detect_render_format(None, None, 'graph TD\n A-->B') == 'mermaid'
+    assert detect_render_format(None, None, 'sequenceDiagram\nAlice->>Bob: hi') == 'mermaid'
+    assert detect_render_format(None, None, 'graph TD\r\n A-->B') == 'mermaid'
+    # Multi-line %%{...}%% directive blocks (termaid supports them) do not hide the header.
+    directive = "%%{\n  init: {\n    'theme': 'dark'\n  }\n}%%\ngraph TD\n A-->B"
+    assert detect_render_format(None, None, directive) == 'mermaid'
+    # Conservative: plain-English prose starting with ambiguous words stays Markdown.
+    assert detect_render_format(None, None, 'pie charts are tasty') == 'markdown'
+    assert detect_render_format(None, None, 'graph theory is fun') == 'markdown'
+
+
+def test_render_mermaid_diagrams_via_termaid() -> None:
+    """Native termaid backend renders Mermaid diagrams width-fitted with stale-safe errors."""
+    from typing import Any
+
+    from termaid.utils import display_width
+
+    import vith.render as render_mod
+
+    # 1. Basic flowchart via extension, filetype, and content heuristic.
+    cases: list[dict[str, Any]] = [
+        {'location': 'diag.mmd'},
+        {'location': 'diag.mermaid'},
+        {'filetype': 'mermaid'},
+        {'filetype': 'mmd'},
+        {},
+    ]
+    for kwargs in cases:
+        res = render_document('graph TD\n A-->B', width=40, **kwargs)
+        assert res.format_name == 'mermaid'
+        assert 'A' in res.plain_text and 'B' in res.plain_text
+        assert '┌' in res.plain_text or '─' in res.plain_text
+        plain_lines = res.plain_text.split('\n')
+        assert len(plain_lines) == len(res.styled_lines)
+        for plain, frags in zip(plain_lines, res.styled_lines):
+            assert ''.join(frag[1] for frag in frags) == plain
+
+    # 2. Frontmatter / directives / comments do not block detection or rendering.
+    fm_res = render_document('---\ntitle: hello\n---\ngraph TD\n A-->B', location='a.mmd', width=40)
+    assert fm_res.format_name == 'mermaid' and 'A' in fm_res.plain_text
+    dir_res = render_document(
+        "%%{init: {'theme': 'dark'}}%%\ngraph TD\n A-->B", location='a.mmd', width=40
+    )
+    assert 'A' in dir_res.plain_text
+
+    # 3. Wide diagrams shrink to the preview pane width.
+    wide = render_document('graph LR\n A-->B-->C-->D-->E-->F', location='a.mmd', width=40)
+    assert max(display_width(line) for line in wide.plain_text.split('\n')) <= 40
+
+    # 3b. Solid-theme diagrams pad to the full pane width like fenced code
+    # blocks (clean band, no ragged edge), with canvas background fill.
+    band = render_document('graph TD\n A-->B', location='a.mmd', width=40)
+    assert all(display_width(line) == 40 for line in band.plain_text.split('\n'))
+    assert any('bg:' in frag[0] for line in band.styled_lines for frag in line)
+
+    # 4. Empty buffer renders empty (like JSON empty); unknown types raise stale-safe errors.
+    empty_res = render_document('', location='a.mmd', width=40)
+    assert empty_res.format_name == 'mermaid' and empty_res.plain_text == ''
+    # A frontmatter-only buffer carries no drawing content.
+    fm_only = render_document('---\ntitle: x\n---', location='a.mmd', width=40)
+    assert fm_only.format_name == 'mermaid' and fm_only.plain_text == ''
+    with pytest.raises(ParseIncompleteError):
+        render_document('hello world', location='a.mmd', width=40)
+    # Mid-edit incomplete gantt (valid keyword, nothing drawable yet) is also stale-safe.
+    with pytest.raises(ParseIncompleteError):
+        render_document('gantt\n title X', location='a.mmd', width=40)
+    # Incomplete brackets still render progressively via `partial=True`.
+    partial_res = render_document('graph TD\n A[', location='a.mmd', width=40)
+    assert 'A' in partial_res.plain_text
+
+    # 5. Missing termaid degrades with an install hint.
+    orig_has = render_mod._has_package
+    try:
+        render_mod._has_package = lambda name: False if name == 'termaid' else orig_has(name)
+        with pytest.raises(RenderDependencyError, match='termaid'):
+            render_document('graph TD\n A-->B', location='a.mmd', width=40)
+    finally:
+        render_mod._has_package = orig_has
+
+    # 6. Plain-text fallback when Rich is absent (termaid core has no hard deps).
+    try:
+        render_mod._has_package = lambda name: False if name == 'rich' else orig_has(name)
+        fallback = render_document('graph TD\n A-->B', location='a.mmd', width=40)
+        assert fallback.format_name == 'mermaid'
+        assert 'A' in fallback.plain_text
+    finally:
+        render_mod._has_package = orig_has
+
+
+def test_render_markdown_embeds_mermaid_diagrams() -> None:
+    """Markdown ```mermaid fences render as diagrams; text and code fences keep Rich styling."""
+    from termaid.utils import display_width
+
+    import vith.render as render_mod
+
+    md = '# Title\n\nSome text\n\n```mermaid\ngraph TD\n A-->B\n```\n\nMore text\n'
+    res = render_document(md, location='doc.md', width=60)
+    assert res.format_name == 'markdown'
+    assert 'Title' in res.plain_text and 'Some text' in res.plain_text
+    assert 'More text' in res.plain_text
+    assert '┌' in res.plain_text and 'A' in res.plain_text and 'B' in res.plain_text
+    # No raw fence markers leak into the preview.
+    assert '```mermaid' not in res.plain_text
+    plain_lines = res.plain_text.split('\n')
+    assert len(plain_lines) == len(res.styled_lines)
+    for plain, frags in zip(plain_lines, res.styled_lines):
+        assert ''.join(frag[1] for frag in frags) == plain
+
+    # Multiple diagrams plus a normal code fence: python stays code, both diagrams draw.
+    multi = (
+        '# T\n\n```mermaid\ngraph LR\n A-->B\n```\n\n'
+        '```python\nx = 1\n```\n\n'
+        '```mermaid\nsequenceDiagram\nAlice->>Bob: hi\n```\n\nEnd\n'
+    )
+    multi_res = render_document(multi, location='doc.md', width=60)
+    assert 'x = 1' in multi_res.plain_text
+    assert 'Alice' in multi_res.plain_text and 'Bob' in multi_res.plain_text
+    assert 'End' in multi_res.plain_text
+
+    # Unclosed fence renders progressively instead of raising.
+    unclosed = render_document('# T\n\n```mermaid\ngraph TD\n A-->', location='doc.md', width=40)
+    assert 'A' in unclosed.plain_text
+
+    # An invalid diagram block shows an inline diagnostic, never stales the document.
+    bad = render_document(
+        '# T\n\n```mermaid\nhello world\n```\n\nAfter\n', location='doc.md', width=40
+    )
+    assert bad.format_name == 'markdown'
+    assert 'After' in bad.plain_text
+
+    # Wide embedded diagrams shrink to the preview pane width.
+    wide = render_document(
+        '# T\n\n```mermaid\ngraph LR\n A-->B-->C-->D-->E-->F\n```\n',
+        location='doc.md',
+        width=40,
+    )
+    assert max(display_width(line) for line in wide.plain_text.split('\n')) <= 40
+
+    # Without termaid, Markdown still previews with mermaid fences as code (no crash).
+    orig_has = render_mod._has_package
+    try:
+        render_mod._has_package = lambda name: False if name == 'termaid' else orig_has(name)
+        fallback = render_document(md, location='doc.md', width=60)
+        assert fallback.format_name == 'markdown'
+        assert 'graph TD' in fallback.plain_text
+    finally:
+        render_mod._has_package = orig_has
+
+
+def test_markdown_mermaid_keeps_single_pass_markdown_semantics() -> None:
+    """Mermaid fences never split Rich's Markdown pass: refs, lists, fence nesting and CRLF stay correct."""
+    # Reference-style link definitions after the diagram still resolve.
+    ref_doc = (
+        '# T\n\nSee [the docs][ref].\n\n```mermaid\ngraph TD\n A-->B\n```\n\n'
+        '[ref]: https://example.com\n'
+    )
+    ref_res = render_document(ref_doc, location='doc.md', width=60)
+    assert 'the docs (https://example.com)' in ref_res.plain_text
+    assert '[the docs][ref]' not in ref_res.plain_text
+
+    # Ordered-list numbering continues across an indented diagram fence.
+    list_doc = (
+        '# Steps\n\n1. First\n\n   ```mermaid\n   graph TD\n    A-->B\n   ```\n\n'
+        '1. Second\n\n1. Third\n'
+    )
+    list_res = render_document(list_doc, location='doc.md', width=60)
+    assert ' 1 First' in list_res.plain_text
+    assert ' 2 Second' in list_res.plain_text
+    assert ' 3 Third' in list_res.plain_text
+
+    # A literal mermaid example inside a longer code fence stays code.
+    example_doc = '# T\n\n````text\n```mermaid\ngraph TD\n A-->B\n```\n````\n\nDone.\n'
+    example_res = render_document(example_doc, location='doc.md', width=60)
+    assert '```mermaid' in example_res.plain_text
+    assert 'graph TD' in example_res.plain_text
+    assert '┌' not in example_res.plain_text
+    assert 'Done.' in example_res.plain_text
+
+    # CRLF buffer text (programmatic/pasted) closes the fence correctly.
+    crlf = '# T\r\n\r\n```mermaid\r\ngraph TD\r\n A-->B\r\n```\r\n\r\nAfter\r\n'
+    crlf_res = render_document(crlf, location='doc.md', width=40)
+    assert 'After' in crlf_res.plain_text
+    assert '```' not in crlf_res.plain_text
+    assert '┌' in crlf_res.plain_text
+
+
+def test_set_filetype_mermaid_forces_mermaid_preview(editor) -> None:
+    """`:set ft=mermaid` is accepted (no Pygments lexer) and renders ambiguous diagram types."""
+    editor.load_initial_files([None])
+    eb = editor.window_arrangement.active_editor_buffer
+    eb.buffer.text = 'pie\n "Dogs": 3\n "Cats": 2'
+
+    handle_command(editor, ':set ft=mermaid')
+    assert eb.filetype_override == 'mermaid'
+    assert eb.filetype == 'mermaid'
+
+    handle_command(editor, ':render-split-v')
+    ctrl = eb._live_render_controllers[0]
+    assert ctrl._last_format == 'mermaid'
+    assert ctrl.preview_eb is not None
+    assert 'Dogs' in ctrl.preview_eb.buffer.text
+    handle_command(editor, ':render!')
 
 
 def test_render_document_markdown_rst_json_csv_and_thai() -> None:

@@ -23,9 +23,9 @@ This fork runs on **Python 3.10+** (`prompt_toolkit` 3.0) and adds four major, m
 - **Thai & Lao script support**: terminal cell-cluster navigation and editing (`h`, `l`, `j`, `k`, `x`, `X`, `s`, `r`, `~`, `$`, `e`...), two-tier Thai word segmentation (`libthai` with an always-available orthographic fallback), Thai/Lao + English word-boundary soft wrapping (`:set linebreak` / `lbr`, enabled by default, in both editor splits and `:render`), and SARA AM (`U+0E33`/`U+0EB3`) differential renderer fixes. See [`docs/thai_support_plan.md`](docs/thai_support_plan.md).
 - **Speed, latency & modern-Python stability**: background Ex grammar compilation after first paint, deferred optional imports (`quez`, `importlib.metadata`, `urllib`, `gzip`, `pyflakes`, `SystemCompleter`), streamed + cached Pygments highlighting with fast built-in filename matching, per-line word-span caches for Thai word motions, lazy colorscheme loading, cached word completion, an O(1) pyflakes error index, and the Python 3.14+/3.15 `asyncio` startup-crash fix. See [`docs/speed_latency_plan.md`](docs/speed_latency_plan.md).
 - **Ex command completeness & `:set` parity**: full Vim Ex command set across files (`:r`/`:read` incl. `:r !cmd`, `:sav`, `:up`, `:x`, `:wa`, `:xa`, `:so`, `:f`, `:enew`), buffers/windows/tabs (`:ls`, `:b #`, `:bf`/`:bl`, `:sb`, `:bd <target>`, `:clo`, `:on`, `:tabo`/`:tabm`/`:tabs`), generalized range editing (`:$`/`±N`, `:d`, `:y`, `:pu`, `:m`, `:t`/`:co`, `:j`, `:sort`, `:retab`, `:g`/`:v`, `:[range]!cmd`, `:[range]w` partial/append/pipe, `:[range]norm[!]`), `%`/`#` filename expansion with `:p`/`:h`/`:t`/`:r`/`:e`, in-editor read-only info splits (`:ver`, `:mes`, `:reg`, `:marks`, `:set`), and ergonomic `:set` syntax (`?`, `!`, `inv`, multi-arg, `smartcase`, `shiftwidth`, `readonly`, `autoindent`, `fileencoding`, `fileformat`). See [`docs/command_completeness_plan.md`](docs/command_completeness_plan.md).
-- **Live async `:render` split preview**: real-time non-blocking split preview (`:render`, `:render-split-v`, `:render-split-h`) powered by optional `vith[render]` (`rich` + `rich-rst`), with direct `Segment` → `StyleAndTextTuples` bridging, debounced executor rendering, stale-edit fallback, heading/landmark-anchored scroll sync, and pluggable `[render.commands]` CLI renderers. See [`docs/live_render.md`](docs/live_render.md).
+- **Live async `:render` split preview**: real-time non-blocking split preview (`:render`, `:render-split-v`, `:render-split-h`) powered by optional `vith[render]` (`rich` + `rich-rst` + `termaid`), with direct `Segment` → `StyleAndTextTuples` bridging, debounced executor rendering, stale-edit fallback, heading/landmark-anchored scroll sync, and pluggable `[render.commands]` CLI renderers. See [`docs/live_render.md`](docs/live_render.md).
 
-All changes are audited in [`docs/bugs/`](docs/bugs/) (229 machine-verified findings across 18 audit rounds and 4 addenda — 228 fixed, 1 withdrawn); quality is enforced with pytest (660 tests), mypy and ruff.
+All changes are audited in [`docs/bugs/`](docs/bugs/) (229 machine-verified findings across 18 audit rounds and 4 addenda — 228 fixed, 1 withdrawn); quality is enforced with pytest (662 tests), mypy and ruff.
 
 Issues, questions, wishes, comments, feedback, remarks? Please create a GitHub issue, I appreciate it.
 
@@ -45,7 +45,7 @@ For Python autocompletion support (via Jedi):
 pip install "vith[jedi]"
 ```
 
-For live async `:render` split preview (Markdown, reStructuredText, JSON, CSV/TSV via Rich):
+For live async `:render` split preview (Markdown, reStructuredText, JSON, CSV/TSV via Rich; Mermaid diagrams via termaid):
 
 ```sh
 pip install "vith[render]"
@@ -84,7 +84,7 @@ We have already many nice things, for instance:
 - Compressed undo/redo history: cold snapshots are stored with [quez](https://github.com/cwt/quez) (Zstandard level 1 by default), configurable via `cold_text_compression` in `config.toml` (or `.vithrc`) and inspectable with `:compression`.
 - Comprehensive `:set` / `:setlocal` options with bare `:set`, `:set all`, queries (`opt?`), toggles (`opt!`, `invopt`), multi-argument commands (`:set nu rnu ts=4 et`), and live preview: `number`/`relativenumber`, `hlsearch`, `incsearch`, `ignorecase`, `smartcase`, `expandtab`, `autoindent`, `tabstop`, `shiftwidth`, `readonly`, `fileencoding`/`fenc`, `fileformat`/`ff`, `filetype`/`ft`, `scrolloff`, `colorcolumn`, `cursorline`/`cursorcolumn`, `wrap`/`linebreak`/`breakindent`, `list`, `paste`, `ruler`, `wildmenu`, `mouse`, `jedi`, and `tildeop`.
 - Rich Vim-style Ex commands: `:e`, `:enew`, `:r`/`:read` (`file` & `!cmd`), `:w`/`:w!` (incl. range, `>>` append, `!cmd` pipe), `:sav`/`:saveas`, `:up`, `:x`/`:xa`/`:wa`/`:wq`/`:wqa`/`:q`/`:qa`/`:cq` (plus `ZZ`/`ZQ`), `:so`/`:source`, `:f`/`:file`, `%`/`#` filename expansion with `:p`/`:h`/`:t`/`:r`/`:e`, `:ls`/`:b` (names, 1-based indices, `#` alternate), `:bn`/`:bp`/`:bf`/`:bl`/`:bd`/`:sb`, `:sp`/`:vsp`/`:clo`/`:on`, `:tabe`/`:tabc`/`:tabo`/`:tabn`/`:tabp`/`:tabfir`/`:tabl`/`:tabm`/`:tabs`, `:u`/`:undo`, `:red`/`:redo`, `:noh`, generalized range editing (`:$`/`±N`, `:s`, `:g`/`:v`, `:d`, `:y`, `:pu`, `:m`, `:t`/`:co`, `:j`, `:sort`, `:retab`, `:[range]!cmd`, `:[range]norm[!]`), live async preview splits (`:render`, `:render-split-v`, `:render-split-h` with optional `vith[render]`), and in-editor inspection splits (`:reg`, `:marks`, `:mes`, `:ver`, `:compression`, `:help`). Auto completion for Python source code uses Jedi, and code checking runs asynchronously via Pyflakes.
-- **Live async `:render` split preview**: split the current buffer vertically (`:render-split-v`), horizontally (`:render-split-h`), or with your configured default (`:render`) to preview formatted text in real time without lagging the editor. Powered by the optional `vith[render]` extra (`rich` + `rich-rst`, zero startup overhead when unused), rendering runs asynchronously off the main thread with debounce/coalescing and supports Markdown (headings, bold/italic/underline, tables, Pygments fenced code blocks, Thai/Lao text), reStructuredText, pretty-printed JSON (retaining the last valid render with a `stale` indicator while mid-edit), CSV/TSV tables, ANSI escape logs, and custom CLI renderers via `[render.commands]`. Preview cursor and scroll position stay synchronized with the editor via heading/landmark anchors and automatically pause when you focus the preview pane to scroll or yank (`/` search and `v`/`y` work inside the preview). Close anytime with `:render!`, `:q`, or `:only`.
+- **Live async `:render` split preview**: split the current buffer vertically (`:render-split-v`), horizontally (`:render-split-h`), or with your configured default (`:render`) to preview formatted text in real time without lagging the editor. Powered by the optional `vith[render]` extra (`rich` + `rich-rst` + `termaid`, zero startup overhead when unused), rendering runs asynchronously off the main thread with debounce/coalescing and supports Markdown (headings, bold/italic/underline, tables, Pygments fenced code blocks, Thai/Lao text), reStructuredText, pretty-printed JSON (retaining the last valid render with a `stale` indicator while mid-edit), CSV/TSV tables, Mermaid diagrams (`.mmd` / `:set ft=mermaid`, width-fitted Unicode art with `stale` retention while mid-edit), ANSI escape logs, and custom CLI renderers via `[render.commands]`. Preview cursor and scroll position stay synchronized with the editor via heading/landmark anchors and automatically pause when you focus the preview pane to scroll or yank (`/` search and `v`/`y` work inside the preview). Close anytime with `:render!`, `:q`, or `:only`.
 - Colorschemes can be changed at runtime.
 
 Further, when the project develops, it should also become possible to write extensions in Python, and use Python as a scripting language. (Instead of vimscript, for instance.)
@@ -155,7 +155,7 @@ To run all tests, install the optional and development dependencies (pytest, pyt
 pip install -e ".[jedi,lzo,render,dev]"
 ```
 
-Run unit tests via the test runner script (executes all 660 tests in parallel and enforces ≥85% test coverage):
+Run unit tests via the test runner script (executes all 662 tests in parallel and enforces ≥85% test coverage):
 
 ```sh
 bash scripts/runtest.sh
@@ -169,7 +169,7 @@ python -m pytest tests
 
 Developer helper scripts are provided in `scripts/`:
 
-- `scripts/runtest.sh`: run the full test suite in parallel with coverage enforcement (660 tests)
+- `scripts/runtest.sh`: run the full test suite in parallel with coverage enforcement (662 tests)
 - `scripts/type-check.sh`: run `mypy .` (typing, 95 source files checked against the 3.10 floor)
 - `scripts/lint-check-and-fix.sh`: run `ruff check --fix .` (linting)
 - `scripts/code-format.sh`: run `ruff format` (formatting)

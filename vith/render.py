@@ -3,8 +3,8 @@ Real-time asynchronous document rendering for live preview splits
 (`:render`, `:render-split-v`, `:render-split-h`).
 
 Delegates parsing, wrapping, tables, and terminal styling to the optional
-`rich` and `rich-rst` libraries (installed via `vith[render]`), converting
-`rich.segment.Segment` runs directly into `prompt_toolkit` `StyleAndTextTuples`
+`rich`, `rich-rst`, and `termaid` libraries (installed via `vith[render]`),
+converting `rich.segment.Segment` runs directly into `prompt_toolkit` `StyleAndTextTuples`
 so preview panes support bold, italic, underline, strike, dim, truecolor,
 Vi navigation/search/yank, and Thai/Lao cluster rendering with zero impact on
 editing latency.
@@ -63,6 +63,27 @@ _MD_INLINE_MARK_RE = re.compile(r'[*_`~]+')
 _RST_DIRECTIVE_RE = re.compile(r'^\.\.\s+[A-Za-z][\w-]*::', re.MULTILINE)
 _RST_UNDERLINE_RE = re.compile(r'^([=\-~^_*+#:."\'`])\1{2,}\s*$')
 _JSON_TOP_KEY_RE = re.compile(r'^\s{0,2}"([^"]+)"\s*:')
+# Mermaid diagram keyword on the first meaningful source line. Conservative on
+# purpose: only distinctive camelCase / directed-graph headers auto-detect an
+# extensionless buffer (plain-English `pie` / `journey` / `timeline` prose must
+# keep falling through to Markdown). Explicit `:set ft=mermaid` and `.mmd`
+# extensions cover every termaid diagram type.
+_MERMAID_SAFE_FIRST_LINE_RE = re.compile(
+    r'^(?:'
+    r'(?:graph|flowchart)\s+(?:TD|TB|BT|LR|RL)\b'
+    r'|sequenceDiagram\b'
+    r'|classDiagram\b'
+    r'|erDiagram\b'
+    r'|stateDiagram(?:-v2)?\b'
+    r'|gitGraph\b'
+    r'|quadrantChart\b'
+    r'|treeView(?:-beta)?\b'
+    r'|xychart(?:-beta)?\b'
+    r'|block-beta\b'
+    r'|treemap-beta\b'
+    r'|packet-beta\b'
+    r')'
+)
 
 _EXT_TO_FORMAT: dict[str, str] = {
     'md': 'markdown',
@@ -75,6 +96,8 @@ _EXT_TO_FORMAT: dict[str, str] = {
     'csv': 'csv',
     'tsv': 'tsv',
     'ansi': 'ansi',
+    'mmd': 'mermaid',
+    'mermaid': 'mermaid',
 }
 
 _FT_TO_FORMAT: dict[str, str] = {
@@ -86,6 +109,8 @@ _FT_TO_FORMAT: dict[str, str] = {
     'csv': 'csv',
     'tsv': 'tsv',
     'ansi': 'ansi',
+    'mermaid': 'mermaid',
+    'mmd': 'mermaid',
 }
 
 # Rich standard 16 ANSI color indices -> prompt_toolkit named ANSI styles.
@@ -110,7 +135,7 @@ _ANSI_16_NAMES: tuple[str, ...] = (
 
 
 class RenderDependencyError(RuntimeError):
-    """Raised when an optional rendering dependency (`rich` or `rich-rst`) is missing."""
+    """Raised when an optional rendering dependency (`rich`, `rich-rst`, `termaid`) is missing."""
 
 
 class ParseIncompleteError(ValueError):
@@ -148,6 +173,44 @@ def _custom_command_key(raw: str, mapping: dict[str, str], commands: dict[str, s
     for key in commands:
         if mapping.get(key) == canonical:
             return key
+    return None
+
+
+def _first_mermaid_candidate_line(sample: str) -> str | None:
+    """Return the first meaningful line for Mermaid auto-detection.
+
+    Skips blank lines, `%%` comments, whole `%%{...}%%` directives (including
+    multi-line ones), and YAML `---` frontmatter so `termaid`-style headers do
+    not block detection. Returns `None` when no candidate line exists.
+    """
+    lines = sample.split('\n')
+    idx = 0
+    # Skip leading blank lines.
+    while idx < len(lines) and not lines[idx].strip():
+        idx += 1
+    # Skip YAML frontmatter (`---` ... `---`) when it opens the buffer.
+    if idx < len(lines) and lines[idx].strip() == '---':
+        idx += 1
+        while idx < len(lines) and lines[idx].strip() != '---':
+            idx += 1
+        if idx < len(lines):
+            idx += 1  # consume closing `---`
+        while idx < len(lines) and not lines[idx].strip():
+            idx += 1
+    # Skip `%%` comments and `%%{...}%%` directives, which may span lines.
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if not stripped or stripped.startswith('%%'):
+            if stripped.startswith('%%{'):
+                while idx < len(lines):
+                    done = '}%%' in lines[idx]
+                    idx += 1
+                    if done:
+                        break
+            else:
+                idx += 1
+            continue
+        return lines[idx].strip()
     return None
 
 
@@ -207,6 +270,9 @@ def detect_render_format(
         return 'rst'
     if _MD_HEADING_OR_FENCE_RE.search(sample):
         return 'markdown'
+    candidate = _first_mermaid_candidate_line(sample)
+    if candidate is not None and _MERMAID_SAFE_FIRST_LINE_RE.match(candidate):
+        return 'mermaid'
 
     # 4. Known code/config filetype falls back to Rich Syntax; untitled prose to Markdown.
     if ft or sniffed:
@@ -222,6 +288,12 @@ def _required_package_for_format(
     if custom_commands and fmt in custom_commands:
         return None
     if fmt == 'ansi':
+        return None
+    if fmt == 'mermaid':
+        # termaid core is pure Python (no hard deps); color via Rich is
+        # optional and handled with a graceful plain-text fallback.
+        if not _has_package('termaid'):
+            return 'termaid'
         return None
     if fmt == 'rst':
         if not _has_package('rich'):
@@ -412,6 +484,326 @@ def _render_csv_table(text: str, delimiter: str) -> Any:
         note = Text(f'... truncated after {_CSV_MAX_ROWS} rows ...', style='dim italic')
         return Group(table, note)
     return table
+
+
+def _termaid_pad_style(theme: str) -> str:
+    """Prompt_toolkit background token for a termaid theme's canvas fill.
+
+    Returns `''` when the theme is non-solid (no canvas fill) or cannot be
+    resolved, in which case diagram lines keep their trailing-trimmed
+    (transparent) ends.
+    """
+    try:
+        from termaid.renderer.themes import get_theme
+
+        bg = (get_theme(theme).bg_default or '').strip()
+    except Exception:
+        return ''
+    if bg.lower().startswith('on '):
+        color = bg[3:].strip()
+        if color:
+            return 'bg:' + color
+    return ''
+
+
+def _pad_mermaid_lines_to_width(
+    styled_lines: list[StyleAndTextTuples], width: int, pad_style: str
+) -> list[StyleAndTextTuples]:
+    """Pad short diagram lines to the full preview width with canvas fill.
+
+    Mirrors how Rich pads fenced code blocks to the console width, so the
+    diagram is one clean-edged band instead of a ragged blob. Lines already
+    at or past `width` (unfittable wide diagrams) are left untouched for
+    horizontal scrolling. Widths use `termaid.utils.display_width` so wide
+    characters and combining marks pad correctly.
+    """
+    if not pad_style:
+        return styled_lines
+    from termaid.utils import display_width
+
+    padded: list[StyleAndTextTuples] = []
+    for line in styled_lines:
+        line_len = display_width(''.join(frag[1] for frag in line))
+        if 0 < line_len < width:
+            line = [*line, (pad_style, ' ' * (width - line_len))]
+        padded.append(_coalesce_line_fragments(line))
+    return padded
+
+
+def _termaid_theme_name(code_theme: str) -> str:
+    """Map a Pygments theme name to its termaid theme (shared `monokai` default)."""
+    return (code_theme or 'monokai').strip() or 'monokai'
+
+
+def _strip_mermaid_frontmatter(text: str) -> str:
+    """Drop a leading YAML frontmatter block from Mermaid source.
+
+    Frontmatter is document metadata, not drawing content. Stripping it here
+    also covers a buffer that contains only frontmatter (termaid's own
+    frontmatter handling requires a diagram body to match).
+    """
+    lines = text.split('\n')
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    if start < len(lines) and lines[start].strip() == '---':
+        end = start + 1
+        while end < len(lines) and lines[end].strip() != '---':
+            end += 1
+        if end < len(lines):
+            return '\n'.join(lines[end + 1 :])
+    return text
+
+
+def _check_termaid_source(text: str) -> None:
+    """Raise `ParseIncompleteError` when termaid cannot type the diagram yet."""
+    try:
+        import termaid
+
+        problem = termaid.type_problem(text)
+    except Exception:
+        return
+    if problem is not None:
+        raise ParseIncompleteError(problem)
+
+
+def _termaid_rich_drawing(text: str, width: int, theme: str) -> Any:
+    """Return a termaid Rich `Text` drawing fitted to `width`.
+
+    Raises `ParseIncompleteError` for transient mid-edit sources (unknown
+    diagram types, empty drawings) and when the termaid drawing API is
+    unavailable. Other renderer exceptions propagate so callers can fall back
+    to plain art or show an inline diagnostic.
+    """
+    try:
+        from termaid import _layout_width, render_rich
+        from termaid.utils import fit_to_width, max_line_width
+    except ImportError as exc:
+        raise ParseIncompleteError(f'Cannot render diagram: {exc}') from exc
+
+    safe_width = max(MIN_RENDER_WIDTH, int(width))
+
+    def _draw(**overrides: Any) -> Any:
+        return render_rich(text, theme=theme, partial=True, **overrides)
+
+    def _plain(result: Any) -> str:
+        return str(getattr(result, 'plain', result))
+
+    def _measure(**overrides: Any) -> int:
+        try:
+            return int(_layout_width(text, partial=True, **overrides))
+        except Exception:
+            return 0
+
+    first = _draw()
+    if not _plain(first).strip():
+        raise ParseIncompleteError('Nothing to draw yet')
+    fitted = fit_to_width(
+        _draw, first, safe_width, gap=4, padding_x=4, plain=_plain, measure=_measure
+    )
+    # `max_line_width` guards against pathological wide output;
+    # `_render_rich_object` re-wraps to the exact pane width.
+    try:
+        if max_line_width(_plain(fitted)) <= 0:
+            raise ParseIncompleteError('Nothing to draw yet')
+    except ParseIncompleteError:
+        raise
+    except Exception:
+        pass
+    return fitted
+
+
+@lru_cache(maxsize=64)
+def _termaid_rich_pad_style(theme: str) -> Any:
+    """Rich `Style` for a termaid theme's solid canvas fill, or `None`."""
+    try:
+        from rich.style import Style
+        from termaid.renderer.themes import get_theme
+
+        bg = (get_theme(theme).bg_default or '').strip()
+    except Exception:
+        return None
+    if bg.lower().startswith('on '):
+        try:
+            return Style.parse(bg)
+        except Exception:
+            return None
+    return None
+
+
+def _pad_rich_drawing_to_width(drawing: Any, width: int, theme: str) -> Any:
+    """Pad a Rich drawing's lines to `width` with the theme's canvas fill."""
+    from rich.text import Text
+
+    if not isinstance(drawing, Text):
+        drawing = Text(str(drawing))
+    pad_style = _termaid_rich_pad_style(theme)
+    if pad_style is None:
+        return drawing
+    from termaid.utils import display_width
+
+    padded = Text()
+    for index, line in enumerate(drawing.split('\n')):
+        if index:
+            padded.append('\n')
+        padded.append_text(line)
+        line_width = display_width(line.plain)
+        if 0 < line_width < width:
+            padded.append(' ' * (width - line_width), style=pad_style)
+    return padded
+
+
+@lru_cache(maxsize=1)
+def _mermaid_markdown_class() -> Any:
+    """Build Rich's `Markdown` subclass that renders ```mermaid fences natively.
+
+    Rich's token pipeline (via `markdown-it`) owns fence nesting/length, CRLF,
+    reference links, list numbering, and block quotes; the custom fence element
+    only swaps the code renderable for a termaid diagram. The class is built
+    lazily so importing `rich` stays deferred until a render actually runs.
+    """
+    from rich.markdown import CodeBlock, Markdown
+    from rich.text import Text
+
+    class _MermaidFence(CodeBlock):
+        @classmethod
+        def create(cls, markdown: Any, token: Any) -> Any:
+            info = (token.info or '').strip()
+            language = info.split(None, 1)[0].lower() if info else ''
+            if language == 'mermaid':
+                return cls('mermaid', markdown.code_theme)
+            return CodeBlock.create(markdown, token)
+
+        def __rich_console__(self, console: Any, options: Any) -> Any:
+            source = _strip_mermaid_frontmatter(self.text.plain)
+            if not source.strip():
+                return
+            theme = _termaid_theme_name(self.theme)
+            try:
+                _check_termaid_source(source)
+                drawing = _termaid_rich_drawing(source, options.max_width, theme)
+                padded = _pad_rich_drawing_to_width(drawing, options.max_width, theme)
+            except (ParseIncompleteError, RenderDependencyError) as exc:
+                message = str(exc) or 'Cannot render diagram'
+                for line in message.split('\n'):
+                    yield Text(line, style='red italic')
+                return
+            except Exception as exc:
+                # A renderer-internal failure must stay inside the block so one
+                # bad diagram never breaks the rest of the Markdown preview.
+                for line in f'Cannot render diagram: {exc}'.split('\n'):
+                    yield Text(line, style='red italic')
+                return
+            if padded.plain:
+                yield padded
+
+    class _MermaidMarkdown(Markdown):
+        elements = {**Markdown.elements, 'fence': _MermaidFence}
+
+    return _MermaidMarkdown
+
+
+def _render_mermaid(text: str, width: int, code_theme: str = 'monokai') -> RenderResult:
+    """Render Mermaid source via `termaid` fitted to the preview pane width.
+
+    Pure-Python core with no hard dependency beyond `termaid` itself: color
+    comes from `termaid.render_rich()` when `rich` is importable, otherwise
+    falls back to plain Unicode box art. `partial=True` keeps mid-edit
+    buffers resilient (unclosed brackets/edges render what exists so far),
+    while unknown diagram types and empty drawings raise
+    `ParseIncompleteError` so the controller retains the last good render
+    with a `stale` badge.
+
+    `code_theme` selects the termaid theme as well as the Pygments theme, so
+    diagrams sit in the same dark band as fenced code blocks (termaid's
+    `monokai` shares Pygments monokai's `#272822` fill). Diagram lines are
+    padded to the full preview width with the theme's canvas fill, exactly
+    like Rich pads code blocks — no ragged edge. Non-solid termaid themes
+    (and unknown names, which fall back to `default`) carry no canvas fill,
+    so those lines stay transparent on the pane background.
+    """
+    if not text.strip():
+        return _build_render_result([[]], 'mermaid')
+    text = _strip_mermaid_frontmatter(text)
+    if not text.strip():
+        return _build_render_result([[]], 'mermaid')
+    if not _has_package('termaid'):
+        raise RenderDependencyError(
+            "Optional package 'termaid' is required for :render (mermaid). "
+            "Install with: pip install 'vith[render]'"
+        )
+    try:
+        import termaid  # noqa: F401  (availability/import-error mapping below)
+    except ImportError as exc:
+        raise RenderDependencyError(
+            "Optional package 'termaid' is required for :render (mermaid). "
+            "Install with: pip install 'vith[render]'"
+        ) from exc
+    _check_termaid_source(text)
+    safe_width = max(MIN_RENDER_WIDTH, int(width))
+
+    try:
+        from termaid import _layout_width
+        from termaid.utils import fit_to_width
+    except ImportError as exc:
+        raise ParseIncompleteError(f'Cannot render diagram: {exc}') from exc
+
+    # Prefer colored Rich output when `rich` is available; termaid's
+    # `get_theme()` falls back to `default` for unknown (e.g. Pygments-only)
+    # `code_theme` names, so pass it through directly.
+    if _has_package('rich'):
+        try:
+            theme = _termaid_theme_name(code_theme)
+            fitted = _termaid_rich_drawing(text, safe_width, theme)
+            bridged = _render_rich_object(fitted, safe_width, 'mermaid')
+            padded = _pad_mermaid_lines_to_width(
+                bridged.styled_lines, safe_width, _termaid_pad_style(theme)
+            )
+            return _build_render_result(padded, 'mermaid')
+        except (ParseIncompleteError, RenderDependencyError):
+            raise
+        except Exception:
+            # Fall through to the plain-text path on Rich-specific failures
+            # (version skew, theme errors) so diagrams still render.
+            pass
+
+    try:
+        from termaid import render as _termaid_render
+
+        def _do_plain(**over: Any) -> str:
+            return str(_termaid_render(text, partial=True, **over))
+
+        def _measure_plain(**over: Any) -> int:
+            try:
+                return int(_layout_width(text, partial=True, **over))
+            except Exception:
+                return 0
+
+        first_plain = _do_plain()
+        if not first_plain.strip():
+            raise ParseIncompleteError('Nothing to draw yet')
+        fitted_plain = fit_to_width(
+            _do_plain,
+            first_plain,
+            safe_width,
+            gap=4,
+            padding_x=4,
+            plain=str,
+            measure=_measure_plain,
+        )
+        normalized = fitted_plain.replace('\r\n', '\n').replace('\r', '\n')
+        if normalized.endswith('\n'):
+            normalized = normalized[:-1]
+        if not normalized.strip():
+            raise ParseIncompleteError('Nothing to draw yet')
+        styled_lines: list[StyleAndTextTuples] = [
+            [('', line)] if line else [] for line in normalized.split('\n')
+        ]
+        return _build_render_result(styled_lines, 'mermaid')
+    except ParseIncompleteError:
+        raise
+    except Exception as exc:
+        raise ParseIncompleteError(f'Cannot render diagram: {exc}') from exc
 
 
 def _render_external_command(command: str, text: str, width: int, format_name: str) -> RenderResult:
@@ -670,7 +1062,8 @@ def render_document(
     lines (with source->preview landmark anchors) for the detected format.
 
     Raises:
-        RenderDependencyError: when `rich` or `rich-rst` is required but absent.
+        RenderDependencyError: when `rich`, `rich-rst`, or `termaid` is required
+            but absent.
         ParseIncompleteError: when a strict format (e.g. JSON mid-edit) fails
             to parse so callers can preserve the last valid render.
     """
@@ -700,9 +1093,14 @@ def render_document(
         )
 
     if fmt == 'markdown':
+        # Embedded ```mermaid fences render as width-fitted diagrams through a
+        # custom Rich fence element, keeping the rest of the document in one
+        # `markdown-it` pass (reference links, list numbering, fence nesting,
+        # CRLF, block quotes). Without `termaid`, fences stay rich code blocks.
         from rich.markdown import Markdown
 
-        renderable: Any = Markdown(text, code_theme=code_theme, hyperlinks=False)
+        markdown_cls: Any = _mermaid_markdown_class() if _has_package('termaid') else Markdown
+        renderable: Any = markdown_cls(text, code_theme=code_theme, hyperlinks=False)
         return _attach_anchors(text, _render_rich_object(renderable, safe_width, 'markdown'))
 
     if fmt == 'rst':
@@ -738,6 +1136,9 @@ def render_document(
         return _attach_anchors(
             text, _render_rich_object(_render_csv_table(text, delimiter), safe_width, fmt)
         )
+
+    if fmt == 'mermaid':
+        return _attach_anchors(text, _render_mermaid(text, safe_width, code_theme=code_theme))
 
     # Fallback: Rich Syntax highlighting for known code/config filetypes.
     from rich.syntax import Syntax

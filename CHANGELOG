@@ -1,6 +1,46 @@
 CHANGELOG
 =========
 
+0.18.0 (WIP): 2026-12-05
+------------------------
+
+Native Mermaid diagram rendering in live ``:render`` previews (optional
+``termaid`` backend):
+
+- Format coverage: new ``vith[render]`` dependency ``termaid>=0.15.0`` renders
+  Mermaid flowcharts, sequence/class/state/ER diagrams, Git graphs, quadrant,
+  XY, block, packet, treemap, treeView, gantt, pie, mindmap, journey,
+  timeline, and kanban charts as width-fitted Unicode art. Sources are
+  recognised by ``.mmd`` / ``.mermaid`` extension, explicit
+  ``:set ft=mermaid`` / ``:set ft=mmd``, or a conservative first-line content
+  heuristic (``graph TD``, ``flowchart LR``, ``sequenceDiagram``,
+  ``classDiagram``, ``stateDiagram-v2``, ``gitGraph``, ``quadrantChart``,
+  ``treeView-beta`` ...). ``mermaid``/``mmd`` are accepted as render-only
+  filetypes (Pygments has no Mermaid lexer) and appear in
+  ``:set filetype=<Tab>`` completion.
+- Rendering: ``termaid.render_rich(..., partial=True)`` is fitted to the
+  preview pane via ``fit_to_width`` (gap/padding shrink, then label wrap),
+  with solid-theme diagram lines padded to the pane width using the theme's
+  canvas fill. ``partial=True`` keeps mid-edit brackets and edges visible;
+  unknown types and empty drawings retain the last good render behind a
+  ``mermaid • stale`` title. ``rich`` is optional at runtime: without it the
+  pure-Python ``termaid.render()`` fallback emits uncoloured box art.
+- Markdown embedding: ``mermaid`` code fences are replaced in a single
+  ``markdown-it`` pass through a custom Rich ``fence`` element, so reference
+  links, ordered-list numbering, block quotes, fence nesting/length, and CRLF
+  inputs behave exactly like normal Markdown. Diagrams inside lists and
+  blockquotes keep their indentation/prefix, and an undrawable block shows an
+  inline red-italic diagnostic instead of staling the whole document.
+- Detection/details: auto-detection skips blank lines, YAML frontmatter,
+  ``%%`` comments, and multi-line ``%%{...}%%`` directives; frontmatter-only
+  sources render empty. ``code_theme`` doubles as the termaid theme
+  (``monokai`` default shares Pygments monokai's ``#272822`` fill).
+- Docs & packaging: added ``termaid`` to the ``render`` extra, documented the
+  backend in ``README.md`` and ``docs/live_render.md``, and noted native
+  Mermaid in ``examples/config/config.toml``.
+- Verification: **662 passed / 2 skipped**, 89.16% coverage, ruff clean, mypy
+  clean (95 files).
+
 0.17.1: 2026-12-05
 -------------------
 

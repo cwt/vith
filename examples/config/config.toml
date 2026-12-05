@@ -63,6 +63,8 @@ sync_scroll = true           # heading/landmark-anchored cursor & viewport sync
 [render.commands]
 # Optional per-filetype external CLI renderers (reads stdin, writes ANSI stdout)
 # html = "lynx -dump -stdin"
+# Mermaid diagrams (.mmd / :set ft=mermaid) render natively via termaid;
+# no external command needed.
 
 [hooks]
 # Python hook scripts to execute on startup.

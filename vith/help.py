@@ -88,4 +88,5 @@ Thanks to:
     - Jedi: the Python autocompletion library.
     - Pygments: Python syntax highlighter.
     - Rich & rich-rst: optional terminal rendering backends for :render.
+    - termaid: optional Mermaid diagram backend for :render.
     - prompt_toolkit: the terminal UI toolkit."""
